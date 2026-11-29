@@ -55,8 +55,16 @@ def extract(archive: str, dest: str) -> None:
             raise UnsafeArchive("Runtime extraction requires an empty, real staging directory.")
     else:
         os.makedirs(dest, mode=0o700)
-    is_zip = zipfile.is_zipfile(archive)
-    with zipfile.ZipFile(archive) if is_zip else tarfile.open(archive) as source:
+    # A tar containing a Python zipapp also passes zipfile.is_zipfile: ZIP permits
+    # a prepended executable and tar's trailing padding leaves its footer visible.
+    # Honor a valid outer tar before looking for a possibly embedded ZIP archive.
+    try:
+        source = tarfile.open(archive)
+        is_zip = False
+    except tarfile.ReadError:
+        source = zipfile.ZipFile(archive)
+        is_zip = True
+    with source:
         records = []
         names = {}
         total = 0

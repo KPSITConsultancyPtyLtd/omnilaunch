@@ -182,6 +182,29 @@ class ArchiveTests(TemporaryCase):
             archives.extract(archive, dest)
         self.assertEqual(os.listdir(dest), ["precious"])
 
+    def test_tar_containing_a_zipapp_extracts_the_outer_runtime(self):
+        # Official umu 1.4.4 packages umu/umu-run (a zipapp) and an internal alias.
+        # zipfile recognizes the embedded ZIP footer even inside the tar wrapper.
+        payload = io.BytesIO()
+        payload.write(b"#!/usr/bin/env python3\n")
+        with zipfile.ZipFile(payload, "w") as zipped:
+            zipped.writestr("__main__.py", "print('umu fixture')\n")
+        content = payload.getvalue()
+        entries = [("umu/umu-run", tarfile.REGTYPE, content)]
+        if os.name != "nt":  # Creating symlinks requires Windows developer mode.
+            entries.append(("umu/umu_run.py", tarfile.SYMTYPE, "umu-run"))
+        archive = self.tar(entries)
+        self.assertTrue(tarfile.is_tarfile(archive))
+        self.assertTrue(zipfile.is_zipfile(archive))
+        dest = os.path.join(self.d, "unpack")
+        archives.extract(archive, dest)
+        with open(os.path.join(dest, "umu", "umu-run"), "rb") as stream:
+            self.assertEqual(stream.read(), content)
+        self.assertFalse(os.path.exists(os.path.join(dest, "__main__.py")))
+        if os.name != "nt":
+            self.assertTrue(os.access(os.path.join(dest, "umu", "umu-run"), os.X_OK))
+            self.assertEqual(os.readlink(os.path.join(dest, "umu", "umu_run.py")), "umu-run")
+
     def test_publish_failure_rolls_back_previous_runtime(self):
         self.write("runtime/old", b"working")
         self.write("staged/new", b"replacement")

@@ -8,19 +8,22 @@ FROM quay.io/fedora-ostree-desktops/kinoite:${FEDORA} AS base
 COPY distro/build/kernel.sh /tmp/kernel.sh
 RUN bash /tmp/kernel.sh && rm /tmp/kernel.sh
 
-# 2. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).
-FROM base AS nvidia
-COPY distro/build/nvidia-kmod.sh distro/build/rpmfusion.sh distro/build/verify-module-signature.py /tmp/
-RUN --mount=type=secret,id=mok_key --mount=type=secret,id=mok_cert bash /tmp/nvidia-kmod.sh
+# 2. Share one source snapshot across all later stages. The root .containerignore is an exact
+# public-file allowlist: local credentials, .git, caches and unrelated files cannot enter this COPY.
+# Keep the kernel stage independent so a launcher-only change does not invalidate kernel updates.
+FROM base AS source
+COPY . /src
 
-# 3. Box64, the newest release, built for ARM in a throwaway stage (ARM only; empty elsewhere).
-FROM base AS box64
-COPY omnilaunch /src/omnilaunch
-COPY distro/build/box64.sh /tmp/box64.sh
-RUN --mount=type=secret,id=github_token export GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && bash /tmp/box64.sh /src
+# 3. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).
+FROM source AS nvidia
+RUN --mount=type=secret,id=mok_key --mount=type=secret,id=mok_cert bash /src/distro/build/nvidia-kmod.sh
 
-# 4. OmniLaunch OS.
-FROM base
+# 4. Box64, the newest release, built for ARM in a throwaway stage (ARM only; empty elsewhere).
+FROM source AS box64
+RUN --mount=type=secret,id=github_token export GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && bash /src/distro/build/box64.sh /src
+
+# 5. OmniLaunch OS. Source files are removed after the installed copy has been validated.
+FROM source
 LABEL org.opencontainers.image.title="OmniLaunch OS" \
       org.opencontainers.image.description="Linux that opens apps from every system: Windows, Android and Linux" \
       org.opencontainers.image.source="https://github.com/KPSITConsultancyPtyLtd/omnilaunch" \
@@ -28,11 +31,6 @@ LABEL org.opencontainers.image.title="OmniLaunch OS" \
 
 COPY --from=nvidia /out /tmp/nvidia
 COPY --from=box64 /out /tmp/box64
-COPY omnilaunch /src/omnilaunch
-COPY bin /src/bin
-COPY LICENSE NOTICE /src/
-COPY distro/build /src/distro/build
-COPY distro/signing /src/distro/signing
 
 # The GitHub token (optional) only avoids GitHub's download rate limit when finding release builds.
 RUN --mount=type=secret,id=github_token \
