@@ -242,6 +242,15 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn("exit 1", validation)
         self.assertNotIn("ostreecontainer --url", validation)
 
+    def test_squashfs_captures_labeled_files_with_preserved_owners(self):
+        assemble = (ROOT / "distro/ci/assemble-iso.sh").read_text()
+        make = (ROOT / "distro/ci/make-iso.sh").read_text()
+        self.assertLess(assemble.index('setfiles -m -F -r /rootfs'), assemble.index('exec /src/build_iso.sh'))
+        self.assertIn('getfattr --only-values -n security.selinux', assemble)
+        self.assertIn('-noappend -xattrs -comp zstd -Xcompression-level 19 -e sysroot ostree', make)
+        self.assertIn('podman create localhost/omnilaunch-os-live:latest', make)
+        self.assertIn('podman unmount', make)
+
     def test_boot_gate_does_not_disable_selinux_or_skip_missing_kvm(self):
         iso = (ROOT / "distro/live/iso.yaml").read_text()
         boot = (ROOT / "distro/ci/boot-iso.sh").read_text()

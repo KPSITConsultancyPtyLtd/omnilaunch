@@ -49,3 +49,4 @@ jobs:
           OMNILAUNCH_NO_DIALOGS: "1"
           WINEDLLOVERRIDES: "mscoree,mshtml="
           WINEDEBUG: "-all"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

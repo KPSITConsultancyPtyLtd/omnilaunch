@@ -92,7 +92,8 @@ class ProvisionTests(TmpCase):
         with mock.patch.object(provision, "_fetch", fake_fetch), \
                 mock.patch.object(provision.subprocess, "run", fake_run), \
                 mock.patch.object(provision.os.path, "expanduser",
-                                  lambda p: p.replace("~", self.d)), \
+                                  lambda p: os.path.join(self.d, p[2:]) if p.startswith("~/")
+                                  else self.d if p == "~" else p), \
                 mock.patch.object(runners, "rosetta_installed", return_value=True), \
                 mock.patch.object(runners, "find_wine", return_value=None):
             quiet(provision.install, "wine")

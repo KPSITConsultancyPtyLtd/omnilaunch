@@ -1,14 +1,14 @@
 """CI only (Linux with Wine installed): the 7-Zip scenario end to end, with the real 7-Zip.
 
-1. Download today's 64-bit 7-Zip installer from 7-zip.org and run it silently through OmniLaunch.
+1. Verify the official 64-bit 7-Zip release against its published SHA-256 and install it through OmniLaunch.
 2. Check 7-Zip became an app (launcher + Desktop shortcut) and its right-click menus were set up.
 3. Compress a file with `omnilaunch do compress-7z`, extract it with `do extract`, and compare.
 4. Time two extractions back to back: the second should be faster (the Wine server is kept warm).
 """
 
 import filecmp
+import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -28,11 +28,10 @@ def check(name, ok, detail=""):
 
 
 work = tempfile.mkdtemp(prefix="omni-7z-")
-page = provision._fetch("https://www.7-zip.org/download.html").decode("utf-8", "replace")
-rel = re.search(r'href="(a/7z\d+-x64\.exe)"', page).group(1)
-installer = os.path.join(work, os.path.basename(rel))
-provision._fetch("https://www.7-zip.org/" + rel, installer)
-print(f"downloaded {os.path.basename(installer)} ({os.path.getsize(installer) // 1024} KB)", flush=True)
+releases = json.loads(provision._fetch("https://api.github.com/repos/ip7z/7zip/releases?per_page=5"))
+installer = provision.download_release_asset(releases, [r"^7z\d+-x64\.exe$"], work, require_digest=True)
+print(f"verified {os.path.basename(installer)} ({os.path.getsize(installer) // 1024} KB, "
+      f"SHA-256 {provision.sha256_file(installer)})", flush=True)
 
 # 1. install it the way a double-click would, but silently (/S is the 7-Zip installer's silent switch)
 t = time.time()

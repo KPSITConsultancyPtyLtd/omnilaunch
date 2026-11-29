@@ -104,7 +104,7 @@ class LaunchBoundaryTests(TmpCase):
 
     def test_malformed_shebang_has_a_clear_error(self):
         path = _write(self.d, "script", b'#!/bin/sh "bad\n', mode=0o644)
-        with self.assertRaises(runners.UnsupportedApp):
+        with mock.patch.object(runners.os, "access", return_value=False), self.assertRaises(runners.UnsupportedApp):
             runners.plan(detect.detect(path))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX named pipes")
