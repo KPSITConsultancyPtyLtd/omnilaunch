@@ -72,7 +72,8 @@ omnilaunch-os install org.gimp.GIMP         # install one application
 
 Changing profiles never removes applications. Remove unwanted applications in Discover; the installation
 ledger remembers that choice. `none` does not disable security updates for applications already installed.
-Downloads retry after failure, completed installs are preserved, and overlapping invocations serialize.
+Downloads retry after failure, completed installs are preserved, and overlapping invocations leave the
+already-running installer in control.
 Check `/var/lib/omnilaunch-os/apps-status` or `journalctl -u omnilaunch-os-apps.service` for progress.
 
 Default applications are selected only when their desktop files exist, including Flatpak exports.
@@ -95,7 +96,7 @@ A custom NVIDIA module needs a trusted signing certificate to load with Secure B
    `MOK_KEY` and `MOK_CERT`. Keep the private output directory out of git.
 3. Build the release. Incomplete, mismatched or expired keys are rejected; the resulting module's actual
    cryptographic signature is checked against the certificate.
-4. Run `omnilaunch-os enroll-key` on the installed machine and complete firmware enrollment at reboot.
+4. Run `omnilaunch-os enroll-key` on the installed machine and complete MOK enrollment at reboot.
 
 Without a configured key, the build identifies the NVIDIA module as unsigned. Secure Boot can block it;
 Nouveau fallback is attempted while Secure Boot remains enabled. Validate the driver and acceleration on
@@ -124,7 +125,15 @@ journalctl -u omnilaunch-os-update.service
 ```
 
 Use `omnilaunch-os update` to follow new releases: plain `bootc upgrade` on a digest-pinned deployment
-does not follow the OmniLaunch channel. Rollback changes the OS deployment, not application data or
+does not follow the OmniLaunch channel. Requesting `omnilaunch-os rollback` also pauses automatic OS
+updates so the daily timer cannot reinstall the release being recovered from. The pause persists across
+reboots and remains in place if rollback or a subsequent update fails. `omnilaunch-os status` shows the
+pause; a successful `omnilaunch-os update` explicitly resumes the channel. Flatpak updates continue.
+This hold is enforced by releases carrying the new updater. Historical rollback targets that predate it
+do not honor the pause marker. Boot such a recovery target with networking disconnected, then run
+`sudo systemctl disable --now omnilaunch-os-update.timer` before reconnecting. Verify the selected rollback
+target's updater behavior during acceptance testing; new source changes cannot retrofit an old deployment.
+Rollback changes the OS deployment, not application data or
 database migrations. Maintain backups for important workloads.
 
 ## Release trust and build gates

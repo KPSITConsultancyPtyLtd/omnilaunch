@@ -42,8 +42,14 @@ release acceptance checks. Deploy only after the relevant checks pass for the re
 ## Operational behavior
 
 - OS updates stage a verified digest, retain rollback and wait for the user to restart.
-- Essential applications are the first-start default. Full/none are explicit choices. Concurrent installers
-  serialize, failed downloads retry, and removed applications are not silently reinstalled.
+- Requesting rollback pauses automatic OS updates across reboots. A queued timer honors the same hold
+  under the update lock. The hold remains after rollback, verification or staging failures; a successful
+  explicit `omnilaunch-os update` resumes the channel. Flatpak updates continue independently. This hold
+  requires an updater version that implements it. Boot historical rollback images without networking and
+  run `sudo systemctl disable --now omnilaunch-os-update.timer` before reconnecting; acceptance testing
+  must establish that the selected rollback target preserves recovery instead of automatically updating.
+- Essential applications are the first-start default. Full/none are explicit choices. Concurrent invocations
+  leave the running installer in control, failed downloads retry, and removed applications are not silently reinstalled.
 - Waydroid initializes with consent and starts on demand. Android Emulator operations target OmniLaunch's
   own AVD rather than unrelated emulators or connected phones.
 - Runtime replacement validates staging before promotion. Normal failures restore the previous version.
@@ -62,7 +68,7 @@ administrative settings, not properties a source patch can enforce. Review chang
 installer precheck, update verification and promotion conditions especially carefully.
 
 Release signing and NVIDIA module signing serve different purposes: Sigstore authenticates the release
-pipeline; MOK enrollment controls whether firmware trusts the NVIDIA module. Keep private keys out of git,
+pipeline; MOK enrollment supplies the kernel with a trusted NVIDIA module-signing certificate. Keep private keys out of git,
 ISO artifacts, issue reports and shell logs. OS rollback does not reverse application data migrations;
 back up important workloads before upgrading.
 

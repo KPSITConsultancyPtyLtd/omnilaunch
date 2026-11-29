@@ -214,6 +214,20 @@ class ArchiveTests(TemporaryCase):
 
 
 class TrustTests(TemporaryCase):
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX named pipes")
+    def test_trust_check_refuses_a_named_pipe_without_waiting_for_a_writer(self):
+        path = os.path.join(self.d, "replaced.exe")
+        os.mkfifo(path)
+        # Isolate a potential blocking regression so the suite fails within a deadline.
+        result = subprocess.run(
+            [sys.executable, "-c", "from omnilaunch import trust\nimport sys\n"
+             "try:\n    trust.trust(sys.argv[1])\n"
+             "except OSError:\n    sys.exit(0)\n"
+             "raise AssertionError('non-regular app was approved')\n", path],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_bundle_content_changes_invalidate_approval(self):
         self.write("Example.app/Contents/MacOS/tool", b"good")
         bundle = os.path.join(self.d, "Example.app")

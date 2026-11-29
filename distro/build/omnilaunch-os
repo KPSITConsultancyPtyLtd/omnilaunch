@@ -29,6 +29,9 @@ case ${1:-status} in
         . /usr/lib/os-release
         echo "$PRETTY_NAME"
         echo "Kernel: $(uname -r)"
+        if [[ -e /var/lib/omnilaunch-os/updates-paused ]]; then
+            echo "Automatic OS updates: paused after a rollback request (resume with omnilaunch-os update)"
+        fi
         graphics_status
         bootc status --format=humanreadable 2>/dev/null || bootc status
         ;;
@@ -69,7 +72,7 @@ case ${1:-status} in
         ;;
     rollback)
         need_root "$@"
-        bootc rollback
+        /usr/libexec/omnilaunch-os-verify-updates --rollback
         echo "The previous version is used from the next restart. (You can also pick it in the boot menu.)"
         ;;
     enroll-key)

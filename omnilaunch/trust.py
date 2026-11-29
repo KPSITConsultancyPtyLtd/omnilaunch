@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import hashlib
 import os
-import stat
 import subprocess
 import sys
 
 from . import runners
+from .detect import open_regular
 from .storage import atomic_write, file_lock
 
 
@@ -45,10 +45,12 @@ def _store() -> str:
 
 
 def _hash_regular(path: str, digest) -> None:
-    with open(path, "rb") as stream:
+    try:
+        stream = open_regular(path)
+    except ValueError as error:
+        raise OSError("The app contains a non-regular file.") from error
+    with stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise OSError("The app contains a non-regular file.")
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
         after = os.fstat(stream.fileno())

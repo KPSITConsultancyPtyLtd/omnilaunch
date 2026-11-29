@@ -236,7 +236,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/omnilaunch-os-verify-updates --update
+ExecStart=/usr/libexec/omnilaunch-os-verify-updates --automatic
 EOF
     cat > /usr/lib/systemd/system/omnilaunch-os-update.timer <<'EOF'
 [Unit]

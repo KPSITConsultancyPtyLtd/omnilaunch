@@ -2,14 +2,38 @@
 # Verify the official release identity before staging an immutable image with bootc.
 # No unverified transport is contacted by bootc and no mutable tag is switched to.
 set -euo pipefail
-case ${1:---update} in
-    --update) ;;
-    *) echo 'Usage: omnilaunch-os-verify-updates [--update]' >&2; exit 2 ;;
+mode=${1:---update}
+case $mode in
+    --update|--automatic|--rollback) ;;
+    *) echo 'Usage: omnilaunch-os-verify-updates [--update|--automatic|--rollback]' >&2; exit 2 ;;
 esac
 [[ $# -le 1 ]] || { echo 'Unexpected update arguments' >&2; exit 2; }
 install -d -m 0755 /run/lock
 exec 9>/run/lock/omnilaunch-os-update.lock
 flock -w 600 9
+state=/var/lib/omnilaunch-os
+paused=$state/updates-paused
+install -d -m 0755 "$state"
+# Check after taking the same lock used by rollback: an already-queued timer must not race recovery.
+if [[ $mode == --automatic && -e $paused ]]; then
+    echo 'Automatic OS updates are paused after a rollback request. Run omnilaunch-os update to resume.'
+    exit 0
+fi
+if [[ $mode == --rollback ]]; then
+    # /var is shared by deployments. Persist the hold before changing the boot target, so a crash or
+    # reboot cannot silently re-enable the release the user is trying to recover from.
+    record=$(mktemp "$state/.updates-paused.XXXXXX")
+    trap 'rm -f "$record"' EXIT
+    printf '%s\n' 'Rollback requested; resume with omnilaunch-os update.' > "$record"
+    chmod 0644 "$record"
+    mv -f "$record" "$paused"
+    if ! /usr/bin/bootc rollback; then
+        echo 'Rollback failed. Automatic updates remain paused; inspect bootc status before resuming.' >&2
+        exit 1
+    fi
+    echo 'Automatic OS updates are paused. Run omnilaunch-os update when ready to resume.'
+    exit 0
+fi
 verified=$(/usr/libexec/omnilaunch-os-verify-image)
 # A successful verifier emits exactly one digest reference. Never eval its output.
 [[ $verified =~ ^[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || {
@@ -24,11 +48,13 @@ if [[ $current != "$verified" ]]; then
     # to exactly those already verified bytes; bootc preserves the rollback entry.
     /usr/bin/bootc switch --retain "$verified"
 fi
-state=/var/lib/omnilaunch-os
-install -d -m 0755 "$state"
 record=$(mktemp "$state/.updates-verified.XXXXXX")
 trap 'rm -f "$record"' EXIT
 printf '%s\n' "$verified" > "$record"
 chmod 0644 "$record"
 mv -f "$record" "$state/updates-verified"
+if [[ $mode == --update ]]; then
+    # Failed signature verification or bootc staging must leave the recovery hold intact.
+    rm -f "$paused"
+fi
 echo "Verified release staged: $verified"

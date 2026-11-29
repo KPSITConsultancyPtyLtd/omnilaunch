@@ -50,7 +50,7 @@ check "Flathub apps get security updates daily" systemctl is-enabled omnilaunch-
 check "app services run without access to home folders" grep -q "^ProtectHome=yes" /usr/lib/systemd/system/omnilaunch-os-apps.service
 check "signed-image verifier installed" test -x /usr/libexec/omnilaunch-os-verify-image
 check "update trust configuration installed" test -s /usr/share/omnilaunch-os/trust.json
-check "updates verify images before staging" grep -q '^ExecStart=/usr/libexec/omnilaunch-os-verify-updates --update$' /usr/lib/systemd/system/omnilaunch-os-update.service
+check "updates verify images and honor rollback pauses" grep -q '^ExecStart=/usr/libexec/omnilaunch-os-verify-updates --automatic$' /usr/lib/systemd/system/omnilaunch-os-update.service
 check "Cosign signature verification" cosign version
 check "image metadata verification" skopeo --version
 if rpm -q rpmfusion-free-release >/dev/null 2>&1; then
