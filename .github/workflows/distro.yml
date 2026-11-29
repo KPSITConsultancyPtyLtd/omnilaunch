@@ -73,6 +73,9 @@ jobs:
                    distro/build/omnilaunch-os-welcome distro/build/omnilaunch-os-verify-updates; do bash -n "$f"; done
           python3 -m py_compile distro/build/set-defaults.py distro/build/compat-test.py distro/build/omnilaunch-os-verify-image
 
+      - name: Unit test the release source before building
+        run: python3 -m unittest discover -s tests -q
+
       - name: Build review image without signing credentials
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -187,6 +190,9 @@ jobs:
           for f in distro/build/omnilaunch-os distro/build/omnilaunch-os-apps \
                    distro/build/omnilaunch-os-welcome distro/build/omnilaunch-os-verify-updates; do bash -n "$f"; done
           python3 -m py_compile distro/build/set-defaults.py distro/build/compat-test.py distro/build/omnilaunch-os-verify-image
+
+      - name: Unit test the release source before building
+        run: python3 -m unittest discover -s tests -q
 
       - name: Build the OS image
         env:

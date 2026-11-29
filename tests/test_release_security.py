@@ -242,6 +242,14 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn("exit 1", validation)
         self.assertNotIn("ostreecontainer --url", validation)
 
+    def test_production_promotion_depends_on_unit_tests_and_image_gates(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        release = workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        publish = workflow.split("\n  publish:\n", 1)[1]
+        self.assertLess(release.index("python3 -m unittest discover -s tests -q"),
+                        release.index("Publish an immutable candidate"))
+        self.assertIn("    needs: build", publish)
+
     def test_squashfs_captures_labeled_files_with_preserved_owners(self):
         assemble = (ROOT / "distro/ci/assemble-iso.sh").read_text()
         make = (ROOT / "distro/ci/make-iso.sh").read_text()
