@@ -1,26 +1,34 @@
 #!/usr/bin/bash
-# Runs once on an installed OmniLaunch OS: from now on, updates are accepted only if they're signed with
-# OmniLaunch OS's key (/etc/pki/containers/omnilaunch-os.pub, enforced by /etc/containers/policy.json).
-# The installer can't check signatures, so the system switches its update source over to checked
-# updates here. Same image, no download; it applies from the next restart.
+# Verify the official release identity before staging an immutable image with bootc.
+# No unverified transport is contacted by bootc and no mutable tag is switched to.
 set -euo pipefail
-done_flag=/var/lib/omnilaunch-os/updates-verified
-mkdir -p "$(dirname "$done_flag")"
-
-read -r image signature < <(bootc status --format=json | python3 -c '
+case ${1:---update} in
+    --update) ;;
+    *) echo 'Usage: omnilaunch-os-verify-updates [--update]' >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || { echo 'Unexpected update arguments' >&2; exit 2; }
+install -d -m 0755 /run/lock
+exec 9>/run/lock/omnilaunch-os-update.lock
+flock -w 600 9
+verified=$(/usr/libexec/omnilaunch-os-verify-image)
+# A successful verifier emits exactly one digest reference. Never eval its output.
+[[ $verified =~ ^[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || {
+    echo 'Verifier did not return an immutable image reference' >&2; exit 1;
+}
+current=$(/usr/bin/bootc status --format=json | python3 -c '
 import json, sys
-spec = (json.load(sys.stdin).get("spec") or {}).get("image") or {}
-sig = spec.get("signature")
-print(spec.get("image", ""), "checked" if sig and "containerPolicy" in json.dumps(sig) else "unchecked")')
-
-if [[ -z $image ]]; then echo "Not running from an image; nothing to do"; exit 0; fi
-if [[ $signature == checked ]]; then touch "$done_flag"; exit 0; fi
-
-# bootc checks the image's signature before switching and changes nothing if the check fails (no
-# network, or not signed yet), in which case this runs again at the next start.
-if ! bootc switch --enforce-container-sigpolicy --retain "$image"; then
-    echo "Couldn't confirm a signed $image yet; will try again at the next start" >&2
-    exit 1
+print(((json.load(sys.stdin).get("spec") or {}).get("image") or {}).get("image", ""))')
+if [[ $current != "$verified" ]]; then
+    # Standalone Cosign verifies GitHub URI certificates, which the native
+    # containers/image Fulcio policy currently cannot. The digest binds this pull
+    # to exactly those already verified bytes; bootc preserves the rollback entry.
+    /usr/bin/bootc switch --retain "$verified"
 fi
-touch "$done_flag"
-echo "Updates for $image are now accepted only when signed with OmniLaunch OS's key"
+state=/var/lib/omnilaunch-os
+install -d -m 0755 "$state"
+record=$(mktemp "$state/.updates-verified.XXXXXX")
+trap 'rm -f "$record"' EXIT
+printf '%s\n' "$verified" > "$record"
+chmod 0644 "$record"
+mv -f "$record" "$state/updates-verified"
+echo "Verified release staged: $verified"

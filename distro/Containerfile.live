@@ -1,12 +1,13 @@
 # The live USB: OmniLaunch OS that boots from a USB stick (try it without installing), with an
 # installer that puts OmniLaunch OS on the disk. Built on top of the OS image:
 #   sudo podman build -t localhost/omnilaunch-os-live -f distro/Containerfile.live .
-#   (add --build-arg IMAGE_REF=ghcr.io/<owner>/omnilaunch-os:latest: what the installer downloads)
+#   (add --build-arg IMAGE_REF=ghcr.io/<owner>/omnilaunch-os@sha256:<digest>: what the installer downloads)
 # Titanoboa (github.com/ublue-os/titanoboa) then turns this image into an .iso; see
 # .github/workflows/distro.yml for the exact commands.
 # (No comment line here may end in a backslash: the build tool joins it to the next line.)
 FROM localhost/omnilaunch-os:latest
 ARG IMAGE_REF
+ARG VALIDATION_ONLY=0
 
 COPY distro/live /src
-RUN IMAGE_REF="${IMAGE_REF}" bash /src/build.sh && rm -rf /src
+RUN IMAGE_REF="${IMAGE_REF}" VALIDATION_ONLY="${VALIDATION_ONLY}" bash /src/build.sh && rm -rf /src

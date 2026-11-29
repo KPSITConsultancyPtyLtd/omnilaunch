@@ -31,7 +31,16 @@ check "first-run app installer syntax" bash -n /usr/libexec/omnilaunch-os-apps
 check "apps install from Flathub on first start" bash -c 'systemctl is-enabled omnilaunch-os-apps.service && grep -q "^org.gimp.GIMP" /usr/share/omnilaunch-os/apps.list'
 check "welcome message at login" test -x /usr/libexec/omnilaunch-os-welcome
 check "default browser" grep -Eq "^x-scheme-handler/https=(org.mozilla.firefox|firefox).desktop" /etc/xdg/kde-mimeapps.list
-check "default apps for documents, PDFs, photos, video" bash -c 'for d in "application/pdf=org.kde.okular" "application/vnd.openxmlformats-officedocument.wordprocessingml.document=org.libreoffice.LibreOffice.writer" "image/jpeg=org.kde.gwenview" "video/mp4=org.videolan.VLC" "image/vnd.adobe.photoshop=org.gimp.GIMP"; do grep -q "^$d.desktop" /etc/xdg/kde-mimeapps.list /etc/xdg/mimeapps.list || exit 1; done'
+check "defaults are assigned only to installed apps" python3 -c '
+import configparser, pathlib
+managed = {line.split("=", 1)[0].strip() for line in pathlib.Path("/usr/share/omnilaunch-os/defaults.list").read_text().splitlines() if "=" in line and not line.startswith("#")}
+roots = [pathlib.Path("/usr/share/applications"), pathlib.Path("/var/lib/flatpak/exports/share/applications")]
+for name in ("mimeapps.list", "kde-mimeapps.list"):
+    config = configparser.ConfigParser(interpolation=None, strict=False)
+    config.read("/etc/xdg/" + name)
+    for mime, apps in config.items("Default Applications"):
+        if mime in managed:
+            assert any((root / app).is_file() for app in apps.split(";") if app for root in roots), (mime, apps)'
 check "Windows/Android files still open with OmniLaunch" grep -q "^application/x-ms-dos-executable=omnilaunch.desktop" /etc/xdg/kde-mimeapps.list
 check "Default Apps in the app menu" test -f /usr/share/applications/omnilaunch-os-default-apps.desktop
 check "printers and scanners" rpm -q hplip gutenprint-cups sane-airscan ipp-usb
@@ -39,13 +48,16 @@ check "GPU compute (OpenCL) and Office-compatible fonts" rpm -q mesa-libOpenCL g
 check "firewall on, refusing incoming connections by default" bash -c 'systemctl is-enabled firewalld.service && grep -q "^DefaultZone=omnilaunch" /etc/firewalld/firewalld.conf && ! grep -q "port=\"1025-65535\"" /etc/firewalld/zones/omnilaunch.xml'
 check "Flathub apps get security updates daily" systemctl is-enabled omnilaunch-os-app-updates.timer
 check "app services run without access to home folders" grep -q "^ProtectHome=yes" /usr/lib/systemd/system/omnilaunch-os-apps.service
-if [[ -f /etc/pki/containers/omnilaunch-os.pub ]]; then
-    check "updates must be signed with OmniLaunch OS's key" bash -c 'grep -q sigstoreSigned /etc/containers/policy.json && systemctl is-enabled omnilaunch-os-verify-updates.service'
-fi
+check "signed-image verifier installed" test -x /usr/libexec/omnilaunch-os-verify-image
+check "update trust configuration installed" test -s /usr/share/omnilaunch-os/trust.json
+check "updates verify images before staging" grep -q '^ExecStart=/usr/libexec/omnilaunch-os-verify-updates --update$' /usr/lib/systemd/system/omnilaunch-os-update.service
+check "Cosign signature verification" cosign version
+check "image metadata verification" skopeo --version
 if rpm -q rpmfusion-free-release >/dev/null 2>&1; then
     check "RPM Fusion packages are signature-checked" grep -q "^gpgcheck=1" /etc/yum.repos.d/rpmfusion-free.repo /etc/yum.repos.d/rpmfusion-nonfree.repo
 fi
 check "Waydroid (Android apps)" rpm -q waydroid
+check "Android starts on demand" bash -c '! systemctl is-enabled --quiet waydroid-container.service'
 check "Podman (other Linux apps)" rpm -q podman
 
 python3 - > /tmp/app.exe <<'EOF'
@@ -60,6 +72,7 @@ if [[ $ARCH == x86_64 ]]; then
     check "NVIDIA open driver for this kernel" bash -c 'modinfo -k '"$KVER"' -F license nvidia | grep -q MIT'
     check "NVIDIA driver and 32-bit game libraries" rpm -q xorg-x11-drv-nvidia xorg-x11-drv-nvidia-libs.i686 libva-nvidia-driver
     check "NVIDIA chosen over nouveau at boot" grep -q "nvidia-drm.modeset=1" /usr/lib/bootc/kargs.d/00-nvidia.toml
+    check "Nouveau fallback before the desktop starts" bash -c 'systemctl is-enabled omnilaunch-os-graphics.service && grep -q "^Before=display-manager.service$" /usr/lib/systemd/system/omnilaunch-os-graphics.service && test -x /usr/libexec/omnilaunch-os-graphics'
     check "no driver rebuilds on a read-only system" bash -c '! rpm -q akmods'
     check "Steam, Gamescope, MangoHud" rpm -q steam gamescope mangohud
     check "Intel video decoding" rpm -q intel-media-driver

@@ -1,0 +1,260 @@
+"""Release trust, immutable references, and cross-architecture promotion regressions."""
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module_from_script(name, relative):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / relative))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+verify = module_from_script("release_verify", "distro/build/omnilaunch-os-verify-image")
+metadata = module_from_script("release_metadata", "distro/ci/release-metadata.py")
+
+
+class ImageVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.config = verify.load_config(ROOT / "distro/signing/trust.json")
+        self.repository = self.config["repository"]
+        self.manifest = json.dumps({
+            "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {"digest": "sha256:" + "a" * 64}, "layers": [],
+        }).encode()
+        self.digest = "sha256:" + hashlib.sha256(self.manifest).hexdigest()
+        self.frozen = self.repository + "@" + self.digest
+        self.calls = []
+
+    def command(self, argv):
+        self.calls.append(argv)
+        if argv[0] == "/usr/bin/cosign":
+            return b'[{"verified":true}]'
+        if "--raw" in argv:
+            return self.manifest
+        if "--config" in argv:
+            return b'{"architecture":"amd64","os":"linux"}'
+        self.fail("Unexpected command: " + repr(argv))
+
+    def test_tag_is_resolved_once_then_only_immutable_digest_is_used(self):
+        self.assertEqual(verify.verify_image(config=self.config, arch="x86_64", command=self.command), self.frozen)
+        self.assertEqual(self.calls[0], ["/usr/bin/skopeo", "inspect", "--raw",
+                                        "docker://" + self.repository + ":latest-x86_64"])
+        self.assertEqual(self.calls[1], ["/usr/bin/cosign", "verify", "--annotations",
+            "org.omnilaunch.release=production", "--certificate-identity",
+            self.config["certificateIdentity"], "--certificate-oidc-issuer",
+            self.config["certificateOidcIssuer"], self.frozen])
+        self.assertEqual(self.calls[2][-1], "docker://" + self.frozen)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_candidate_approval_is_explicit_and_never_the_default(self):
+        verify.verify_image(config=self.config, arch="x86_64", command=self.command, candidate=True)
+        self.assertIn("org.omnilaunch.release=candidate", self.calls[1])
+        self.assertNotIn("org.omnilaunch.release=production", self.calls[1])
+        self.calls.clear()
+        verify.verify_image(config=self.config, arch="x86_64", command=self.command)
+        self.assertIn("org.omnilaunch.release=production", self.calls[1])
+        self.assertNotIn("org.omnilaunch.release=candidate", self.calls[1])
+
+    def test_installer_digest_is_checked_against_exact_returned_bytes(self):
+        self.assertEqual(verify.verify_image(self.frozen, self.config, "x86_64", self.command), self.frozen)
+        self.calls.clear()
+        with self.assertRaisesRegex(verify.VerificationError, "wrong digest"):
+            verify.verify_image(self.repository + "@sha256:" + "0" * 64, self.config, "x86_64", self.command)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_untrusted_repository_and_invalid_references_never_contact_network(self):
+        for ref in ("evil.example/omnilaunch:latest", self.repository + ":latest\n--key evil",
+                    self.repository + "@sha256:" + "F" * 64, self.repository + "-lookalike:latest",
+                    self.repository + ":latest;touch /tmp/example"):
+            with self.subTest(ref=ref), self.assertRaises(verify.VerificationError):
+                verify.verify_image(ref, self.config, "x86_64", self.command)
+        self.assertEqual(self.calls, [])
+
+    def test_bad_signature_fails_before_any_platform_fetch(self):
+        def bad_signature(argv):
+            if argv[0] == "/usr/bin/cosign":
+                raise verify.VerificationError("wrong workflow identity")
+            return self.command(argv)
+        with self.assertRaisesRegex(verify.VerificationError, "wrong workflow"):
+            verify.verify_image(config=self.config, arch="x86_64", command=bad_signature)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_index_is_not_accepted_as_platform_manifest(self):
+        self.manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+        with self.assertRaisesRegex(verify.VerificationError, "architecture-specific"):
+            verify.verify_image(config=self.config, arch="x86_64", command=self.command)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_valid_signature_does_not_override_wrong_platform(self):
+        with self.assertRaisesRegex(verify.VerificationError, "architecture"):
+            verify.verify_image(config=self.config, arch="aarch64", command=self.command)
+        self.assertEqual(self.calls[0][-1], "docker://" + self.repository + ":latest-aarch64")
+
+    def test_only_supported_architectures_are_resolved(self):
+        with self.assertRaises(verify.VerificationError):
+            verify.verify_image(config=self.config, arch="riscv64", command=self.command)
+        self.assertEqual(self.calls, [])
+
+    def test_timeout_fails_closed(self):
+        command = mock.Mock(side_effect=subprocess.TimeoutExpired("cosign", 180))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            verify.verify_image(config=self.config, arch="x86_64", command=command)
+
+    def test_ambient_signature_configuration_cannot_override_policy(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b"verified", stderr=b"")
+        with mock.patch.dict(os.environ, {"COSIGN_REPOSITORY": "evil.example", "SIGSTORE_ROOT_FILE": "/evil",
+                                         "TUF_ROOT": "/untrusted", "PATH": "/tmp/user-controlled"}), \
+                mock.patch.object(verify.subprocess, "run", return_value=result) as run:
+            self.assertEqual(verify.run(["/usr/bin/cosign", "version"]), b"verified")
+        env = run.call_args.kwargs["env"]
+        self.assertFalse(any(k.startswith(("COSIGN_", "SIGSTORE_")) for k in env))
+        self.assertNotIn("TUF_ROOT", env)
+        self.assertEqual(env["PATH"], "/usr/sbin:/usr/bin:/sbin:/bin")
+        self.assertEqual(run.call_args.kwargs["timeout"], 180)
+
+
+class ReleaseMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.repository = "ghcr.io/kpsitconsultancyptyltd/omnilaunch-os"
+        self.revision = "a" * 40
+        for arch, digest in (("x86_64", "1" * 64), ("aarch64", "2" * 64)):
+            (self.path / (arch + ".json")).write_text(json.dumps({
+                "schemaVersion": 1, "architecture": arch, "repository": self.repository,
+                "digest": "sha256:" + digest, "revision": self.revision, "run": "123-1"}))
+
+    def validate(self):
+        return metadata.validate(self.path, self.revision, self.repository, "123-1")
+
+    def test_complete_run_has_two_distinct_immutable_sources(self):
+        self.assertEqual(self.validate(), [self.repository + "@sha256:" + digit * 64 for digit in ("1", "2")])
+
+    def test_failed_matrix_cannot_promote_a_partial_release(self):
+        (self.path / "aarch64.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.validate()
+
+    def test_stale_foreign_or_invalid_metadata_is_rejected(self):
+        p = self.path / "aarch64.json"
+        original = json.loads(p.read_text())
+        for key, value in (("run", "older-1"), ("revision", "b" * 40), ("architecture", "x86_64"),
+                           ("repository", "evil.example/os"), ("digest", "latest"), ("schemaVersion", 2)):
+            p.write_text(json.dumps(dict(original, **{key: value})))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.validate()
+
+    def test_same_digest_for_both_architectures_is_rejected(self):
+        p = self.path / "aarch64.json"
+        item = json.loads(p.read_text())
+        item["digest"] = "sha256:" + "1" * 64
+        p.write_text(json.dumps(item))
+        with self.assertRaisesRegex(ValueError, "share"):
+            self.validate()
+
+
+@unittest.skipIf(os.name == "nt", "bash availability")
+class VendorAdvisoryGateTests(unittest.TestCase):
+    def check_status(self, code):
+        with tempfile.TemporaryDirectory() as folder:
+            dnf = Path(folder) / "dnf"
+            dnf.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\"\nexit " + str(code) + "\n")
+            dnf.chmod(0o755)
+            return subprocess.run(["bash", str(ROOT / "distro/ci/check-security-updates.sh")],
+                env=dict(os.environ, PATH=folder + os.pathsep + os.environ.get("PATH", "")),
+                capture_output=True, text=True)
+
+    def test_current_vendor_security_metadata_passes(self):
+        result = self.check_status(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--refresh", result.stdout)
+        self.assertIn("skip_if_unavailable=False", result.stdout)
+        self.assertIn("check-upgrade --security", result.stdout)
+
+    def test_available_security_patches_block_release(self):
+        result = self.check_status(100)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("security updates are available", result.stderr)
+
+    def test_network_or_repository_failure_does_not_mean_no_vulnerabilities(self):
+        result = self.check_status(1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lookup failed", result.stderr)
+
+
+class ReleaseContractTests(unittest.TestCase):
+    def test_official_identity_is_exact_main_workflow_not_a_pattern(self):
+        config = verify.load_config(ROOT / "distro/signing/trust.json")
+        self.assertEqual(config["certificateIdentity"],
+            "https://github.com/KPSITConsultancyPtyLtd/omnilaunch/.github/workflows/distro.yml@refs/heads/main")
+        self.assertEqual(config["certificateOidcIssuer"], "https://token.actions.githubusercontent.com")
+
+    @unittest.skipIf(os.name == "nt", "bash availability")
+    def test_mutable_installer_reference_fails_before_build_operations(self):
+        result = subprocess.run(["bash", str(ROOT / "distro/live/build.sh")], capture_output=True, text=True,
+            env=dict(os.environ, IMAGE_REF="ghcr.io/kpsitconsultancyptyltd/omnilaunch-os:latest"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("IMAGE_REF must be", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "bash availability")
+    def test_validation_mode_cannot_silently_accept_an_install_target(self):
+        for extra, message in (({"VALIDATION_ONLY": "2"}, "must be 0 or 1"),
+                               ({"VALIDATION_ONLY": "1", "IMAGE_REF": "ghcr.io/example/os:latest"},
+                                "cannot have an installation target")):
+            with self.subTest(extra=extra):
+                result = subprocess.run(["bash", str(ROOT / "distro/live/build.sh")],
+                    capture_output=True, text=True, env=dict(os.environ, **extra))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_review_workflow_cannot_publish_or_access_release_secrets(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        review = workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0]
+        release = workflow.split("\n  build:\n", 1)[1]
+        self.assertIn("      contents: read", review)
+        self.assertNotIn("packages: write", review)
+        self.assertNotIn("id-token: write", review)
+        self.assertNotIn("secrets.MOK_", review)
+        self.assertNotIn("podman push", review)
+        self.assertNotIn("cosign sign", review)
+        self.assertNotIn("${{ env.ISO }}", review)
+        self.assertIn("--build-arg VALIDATION_ONLY=1", review)
+        self.assertNotIn("--build-arg VALIDATION_ONLY=1", release)
+        self.assertIn("bash distro/ci/boot-iso.sh", review)
+        containerfile = (ROOT / "distro/Containerfile.live").read_text()
+        self.assertIn("ARG VALIDATION_ONLY=0", containerfile)
+        live = (ROOT / "distro/live/build.sh").read_text()
+        validation = live.split('if [[ $VALIDATION_ONLY == 1 ]]; then', 1)[1].split("else\n", 1)[0]
+        self.assertIn("Installation is disabled.", validation)
+        self.assertIn("exit 1", validation)
+        self.assertNotIn("ostreecontainer --url", validation)
+
+    def test_boot_gate_does_not_disable_selinux_or_skip_missing_kvm(self):
+        iso = (ROOT / "distro/live/iso.yaml").read_text()
+        boot = (ROOT / "distro/ci/boot-iso.sh").read_text()
+        self.assertNotIn("enforcing=0", iso)
+        self.assertNotIn("blacklist=nouveau", iso)
+        self.assertIn('"tcg,thread=multi"', boot)
+        self.assertIn('OMNILAUNCH_LIVE_BOOT_OK', boot)
+        self.assertIn('-drive "if=pflash', boot)
+        self.assertNotIn('-kernel boot/', boot)
+        health = (ROOT / "distro/live/health.sh").read_text()
+        self.assertIn('$(getenforce) == Enforcing', health)
+        self.assertIn('is-active --quiet display-manager.service', health)
+
+
+if __name__ == "__main__":
+    unittest.main()

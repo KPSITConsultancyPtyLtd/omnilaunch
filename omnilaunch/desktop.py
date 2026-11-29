@@ -39,6 +39,9 @@ def _exec_quote(arg: str) -> str:
     if arg and all(c.isalnum() or c in "/-_.=+:," for c in arg):
         return arg
     escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+    # The desktop-entry string parser runs before Exec's quoting parser. Backslashes therefore
+    # need a second escaping pass; embedded newlines must never create another desktop-entry key.
+    escaped = escaped.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     return '"' + escaped.replace("%", "%%") + '"'
 
 

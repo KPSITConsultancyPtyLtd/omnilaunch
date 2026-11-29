@@ -13,10 +13,12 @@ set -euo pipefail
 IMAGE=false
 if [[ ${1:-} == --image ]]; then IMAGE=true; shift; fi
 SRC=$(realpath "${1:?usage: install-layer.sh [--image] <omnilaunch source folder>}")
+[[ $EUID -eq 0 ]] || { echo "System installation must run as root" >&2; exit 1; }
 ARCH=$(uname -m)
-OMNILAUNCH_IMAGE=${OMNILAUNCH_IMAGE:-ghcr.io/kpsitconsultancyptyltd/omnilaunch-os}
 . /etc/os-release
 log() { printf '\n==> %s\n' "$*"; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
 
 # Downloads the newest release file matching OmniLaunch's patterns into a folder and prints its path.
 # Refuses a file without a published SHA-256, or one that doesn't match it.
@@ -30,6 +32,36 @@ try:
     print(p.download_release_asset(releases, getattr(p, patterns), folder, require_digest=True))
 except p.SetupError as e:
     sys.exit(f"Refusing to install: {e}")' "$@"
+}
+
+install_runtime_archive() {  # verified archive, destination, strip one directory (yes/no), required file
+    PYTHONPATH="$SRC" python3 - "$@" <<'PY'
+import os
+from pathlib import Path
+import sys
+import tempfile
+from omnilaunch.archives import extract, replace_tree
+archive, destination, strip, required = sys.argv[1:]
+with tempfile.TemporaryDirectory(prefix=".omnilaunch-runtime-", dir=Path(destination).parent) as temporary:
+    staged = Path(temporary) / "unpacked"
+    extract(archive, str(staged))
+    if strip == "yes":
+        roots = list(staged.iterdir())
+        if len(roots) != 1 or roots[0].is_symlink() or not roots[0].is_dir():
+            raise SystemExit("Runtime archive must contain exactly one top-level directory")
+        staged = roots[0]
+    expected = list(staged.rglob(required)) if "/" not in required else [staged / required]
+    if len(expected) != 1 or not expected[0].is_file():
+        raise SystemExit(f"Runtime archive is missing its unique executable: {required}")
+    for parent, directories, files in os.walk(staged, followlinks=False):
+        for name in directories + files:
+            path = Path(parent) / name
+            if path.is_symlink() and os.path.commonpath((str(staged.resolve()), str(path.resolve()))) != str(staged.resolve()):
+                raise SystemExit("Runtime link escapes the installed runtime directory")
+    os.chmod(expected[0], 0o755)
+    os.chmod(staged, 0o755)
+    replace_tree(str(staged), destination)
+PY
 }
 
 # ---------------------------------------------------------------- helpers from Fedora's own repositories
@@ -80,12 +112,11 @@ for p in "${required[@]}"; do rpm -q "$p" >/dev/null || { echo "Required package
 # to FEX (inside muvm on Apple Silicon's 16K pages), so `wine` just works.
 if [[ $ARCH == aarch64 ]]; then
     log "Installing Intel Wine (translated by FEX), checked against its published SHA-256"
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "$work/wine.XXXXXX")
     archive=$(verified_download WINE_X64_RELEASES_API WINE_X64_PATTERNS "$tmp")
     name=$(basename "$archive")
     echo "using $name"
-    rm -rf /usr/lib/omnilaunch-wine && mkdir -p /usr/lib/omnilaunch-wine
-    tar -xJf "$archive" -C /usr/lib/omnilaunch-wine --strip-components=1
+    install_runtime_archive "$archive" /usr/lib/omnilaunch-wine yes bin/wine
     rm -rf "$tmp"
     for tool in wine wineserver wineboot winecfg msiexec regedit; do
         [[ -e /usr/lib/omnilaunch-wine/bin/$tool ]] && ln -sfn "/usr/lib/omnilaunch-wine/bin/$tool" "/usr/bin/$tool"
@@ -126,12 +157,11 @@ fi
 # ---------------------------------------------------------------- Proton launcher, when Fedora lacks it
 if [[ $ARCH == x86_64 ]] && ! command -v umu-run >/dev/null; then
     log "Installing umu-launcher (Proton) from its releases, checked against its published SHA-256"
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "$work/umu.XXXXXX")
     archive=$(verified_download UMU_RELEASES_API UMU_ZIPAPP_PATTERNS "$tmp")
     name=$(basename "$archive")
     echo "using $name"
-    rm -rf /usr/lib/umu && mkdir -p /usr/lib/umu
-    tar -xf "$archive" -C /usr/lib/umu
+    install_runtime_archive "$archive" /usr/lib/umu no umu-run
     rm -rf "$tmp"
     umu=$(find /usr/lib/umu -name umu-run -type f | head -1)
     [[ -n $umu ]] || { echo "umu-run not found in $name" >&2; exit 1; }
@@ -141,12 +171,26 @@ fi
 
 # ---------------------------------------------------------------- OmniLaunch
 log "Installing OmniLaunch"
-rm -rf /usr/lib/omnilaunch && mkdir -p /usr/lib/omnilaunch
-cp -a "$SRC/omnilaunch" "$SRC/bin" /usr/lib/omnilaunch/
-cp -a "$SRC/LICENSE" "$SRC/NOTICE" /usr/lib/omnilaunch/ 2>/dev/null || true
-find /usr/lib/omnilaunch -name __pycache__ -prune -exec rm -rf {} +
-touch /usr/lib/omnilaunch/.omnilaunch-os      # tells `omnilaunch update` it comes with the system
-python3 -m compileall -q /usr/lib/omnilaunch/omnilaunch
+PYTHONPATH="$SRC" python3 - "$SRC" <<'PYTHON'
+import compileall
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from omnilaunch.archives import replace_tree
+source = Path(sys.argv[1])
+with tempfile.TemporaryDirectory(prefix=".omnilaunch-install-", dir="/usr/lib") as work:
+    staged = Path(work) / "app"
+    staged.mkdir(mode=0o755)
+    for name in ("omnilaunch", "bin"):
+        shutil.copytree(source / name, staged / name, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copy2(source / name, staged / name)
+    (staged / ".omnilaunch-os").touch()
+    if not compileall.compile_dir(staged / "omnilaunch", quiet=1):
+        raise SystemExit("Launcher compilation failed; the current installation is unchanged")
+    replace_tree(str(staged), "/usr/lib/omnilaunch")
+PYTHON
 cat > /usr/bin/omnilaunch <<'EOF'
 #!/bin/sh
 exec /usr/bin/python3 /usr/lib/omnilaunch/bin/omnilaunch "$@"
@@ -154,20 +198,22 @@ EOF
 chmod 755 /usr/bin/omnilaunch
 
 log "Making OmniLaunch the default app for Windows, Android and AppImage files"
-PYTHONPATH=/usr/lib/omnilaunch python3 - <<'EOF'
+PYTHONPATH=/usr/lib/omnilaunch python3 - "$work/defaults.list" <<'EOF'
+import sys
 from omnilaunch import desktop
 desktop.launcher_command = lambda: "/usr/bin/omnilaunch"
 with open("/usr/share/applications/omnilaunch.desktop", "w") as f:
     f.write(desktop.desktop_entry())
-with open("/tmp/omnilaunch-defaults.list", "w") as f:
+with open(sys.argv[1], "w") as f:
     f.writelines(f"{m}=omnilaunch.desktop\n" for m in desktop.MIME_TYPES)
 EOF
-python3 "$SRC/distro/build/set-defaults.py" /tmp/omnilaunch-defaults.list
-rm -f /tmp/omnilaunch-defaults.list
+python3 "$SRC/distro/build/set-defaults.py" "$work/defaults.list"
 command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true
 
 # ---------------------------------------------------------------- image only
 if $IMAGE; then
+    dnf -y install skopeo
+    bash "$SRC/distro/build/install-cosign.sh"
     log "Branding"
     sed -i \
         -e 's/^NAME=.*/NAME="OmniLaunch OS"/' \
@@ -190,7 +236,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bootc upgrade --quiet
+ExecStart=/usr/libexec/omnilaunch-os-verify-updates --update
 EOF
     cat > /usr/lib/systemd/system/omnilaunch-os-update.timer <<'EOF'
 [Unit]
@@ -210,13 +256,18 @@ EOF
     systemctl disable rpm-ostreed-automatic.timer 2>/dev/null || true
 
     mkdir -p /etc/flatpak/remotes.d
-    curl -fsSL --retry 4 -o /etc/flatpak/remotes.d/flathub.flatpakrepo \
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 4 \
+        -o /etc/flatpak/remotes.d/flathub.flatpakrepo \
         https://dl.flathub.org/repo/flathub.flatpakrepo
 
     log "Apps: chosen defaults, installed from Flathub on first start, easy to change"
     install -D -m 0644 "$SRC/distro/build/apps.list" /usr/share/omnilaunch-os/apps.list
     install -m 0755 "$SRC/distro/build/omnilaunch-os-apps" /usr/libexec/omnilaunch-os-apps
     install -m 0755 "$SRC/distro/build/omnilaunch-os-welcome" /usr/libexec/omnilaunch-os-welcome
+    install -m 0755 "$SRC/distro/build/set-defaults.py" /usr/libexec/omnilaunch-os-set-defaults
+    install -m 0644 "$SRC/distro/build/defaults.list" /usr/share/omnilaunch-os/defaults.list
+    mkdir -p /etc/omnilaunch-os
+    printf '%s\n' essential > /etc/omnilaunch-os/apps-profile
     python3 "$SRC/distro/build/set-defaults.py" "$SRC/distro/build/defaults.list"
     cat > /usr/lib/systemd/system/omnilaunch-os-apps.service <<'EOF'
 [Unit]
@@ -270,47 +321,10 @@ Categories=Settings;
 Keywords=file type;association;open with;default;
 EOF
 
-    log "Security: signed updates (if a signing key is set up), firewall, automatic app updates"
-    if [[ -f $SRC/distro/signing/cosign.pub ]]; then
-        install -D -m 0644 "$SRC/distro/signing/cosign.pub" /etc/pki/containers/omnilaunch-os.pub
-        mkdir -p /etc/containers/registries.d
-        cat > /etc/containers/registries.d/omnilaunch-os.yaml <<EOF
-docker:
-  ${OMNILAUNCH_IMAGE}:
-    use-sigstore-attachments: true
-EOF
-        # Accept images from OmniLaunch OS's registry only if signed with its key.
-        OMNILAUNCH_IMAGE="$OMNILAUNCH_IMAGE" python3 - <<'EOF'
-import json, os
-path = "/etc/containers/policy.json"
-with open(path) as f:
-    policy = json.load(f)
-policy.setdefault("transports", {}).setdefault("docker", {})[os.environ["OMNILAUNCH_IMAGE"]] = [{
-    "type": "sigstoreSigned",
-    "keyPath": "/etc/pki/containers/omnilaunch-os.pub",
-    "signedIdentity": {"type": "matchRepository"},
-}]
-with open(path, "w") as f:
-    json.dump(policy, f, indent=2)
-EOF
-        install -m 0755 "$SRC/distro/build/omnilaunch-os-verify-updates" /usr/libexec/omnilaunch-os-verify-updates
-        cat > /usr/lib/systemd/system/omnilaunch-os-verify-updates.service <<'EOF'
-[Unit]
-Description=Accept only signed OmniLaunch OS updates from now on
-ConditionPathExists=/run/ostree-booted
-ConditionPathExists=!/var/lib/omnilaunch-os/updates-verified
-
-[Service]
-Type=oneshot
-ExecStart=/usr/libexec/omnilaunch-os-verify-updates
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        systemctl enable omnilaunch-os-verify-updates.service
-    else
-        echo "No distro/signing/cosign.pub: images aren't signed yet (see distro/make-signing-key.sh)"
-    fi
+    log "Security: verified updates, firewall, automatic app updates"
+    install -m 0644 "$SRC/distro/signing/trust.json" /usr/share/omnilaunch-os/trust.json
+    install -m 0755 "$SRC/distro/build/omnilaunch-os-verify-image" /usr/libexec/omnilaunch-os-verify-image
+    install -m 0755 "$SRC/distro/build/omnilaunch-os-verify-updates" /usr/libexec/omnilaunch-os-verify-updates
 
     # Firewall: nothing on this computer is reachable from the network except what's listed (Fedora's
     # desktop default opens every port from 1025 up).
@@ -365,8 +379,8 @@ WantedBy=timers.target
 EOF
     systemctl enable omnilaunch-os-app-updates.timer
 
-    # Waydroid's Android container should be ready to start whenever an .apk is opened.
-    systemctl enable waydroid-container.service 2>/dev/null || true
+    # OmniLaunch starts Waydroid when an Android app is launched. Keep the container off at boot.
+    systemctl disable waydroid-container.service 2>/dev/null || true
 
     dnf clean all
     rm -rf /var/cache/* /var/log/* /var/lib/dnf /tmp/* 2>/dev/null || true

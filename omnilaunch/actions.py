@@ -102,7 +102,7 @@ def find_program(action: Action) -> tuple | None:
                     return ("", path)
         return None
     from . import envs
-    for env in sorted(envs.list_envs(), key=lambda e: -e.last_used):
+    for env in sorted(envs.list_envs(include_size=False), key=lambda e: -e.last_used):
         if env.name.split("/")[0] not in ("wine", "proton", "box64"):
             continue
         from .shortcuts import to_prefix_path
@@ -162,14 +162,13 @@ def run(action_id: str, files: list, gui: bool = False) -> int:
                 argv, env, cwd = [exe, *args], None, os.path.dirname(job[0])
             else:
                 lp = runners.plan(detect(exe), args, env_name=env_name)
-                for step, _required in lp.pre:
-                    if callable(step):
-                        step()
-                    else:
-                        runners.run_collect(step, check=False)
+                for step, required in lp.pre:
+                    ok = bool(step()) if callable(step) else runners.run_collect(step, check=False).returncode == 0
+                    if required and not ok:
+                        return fail(f"preparing {action.program} failed", 4)
                 argv, env, cwd = lp.argv, {**os.environ, **lp.env}, os.path.dirname(job[0])
             r = runners.run_collect(argv, env=env, cwd=cwd)
-        except (OSError, runners.UnsupportedApp) as e:
+        except (OSError, ValueError, subprocess.SubprocessError, runners.UnsupportedApp) as e:
             return fail(f"couldn't run {action.program}: {e}", 4)
         text = r.stdout + r.stderr
         # 7-Zip says "Everything is Ok" when it succeeded. Trust that (with the output really there) even if

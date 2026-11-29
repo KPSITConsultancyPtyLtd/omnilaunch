@@ -9,9 +9,12 @@ from __future__ import annotations
 import json
 import ntpath
 import os
+import re
+import stat
 from dataclasses import asdict, dataclass
 
 from . import runners
+from .storage import atomic_write, file_lock
 
 TOOLS = ("parallels", "virtualbox")
 GUEST_DIR = "C:\\OmniLaunch"
@@ -36,19 +39,36 @@ def load() -> dict[str, VMConfig]:
             raw = json.load(f)
     except (OSError, ValueError):
         return {}
+    if not isinstance(raw, dict):
+        return {}
     out = {}
     for key, value in raw.items():
         try:
-            out[key] = VMConfig(**value)
-        except TypeError:
+            cfg = VMConfig(**value)
+            _validate_config(cfg)
+            if key == cfg.os:
+                out[key] = cfg
+        except (TypeError, ValueError):
             continue
     return out
 
 
 def save(configs: dict[str, VMConfig]) -> None:
-    os.makedirs(os.path.dirname(_config_path()), exist_ok=True)
-    with open(_config_path(), "w") as f:
-        json.dump({k: asdict(v) for k, v in configs.items()}, f, indent=2)
+    runners.ensure_private_data_dir()
+    atomic_write(_config_path(), json.dumps({k: asdict(v) for k, v in configs.items()}, indent=2))
+
+
+def _validate_config(cfg: VMConfig) -> None:
+    if cfg.os != "windows" or cfg.tool not in TOOLS:
+        raise ValueError("Invalid virtual-machine operating system or tool.")
+    if not isinstance(cfg.name, str) or not cfg.name.strip() or cfg.name.startswith("-") \
+            or any(ord(c) < 32 for c in cfg.name):
+        raise ValueError("The VM name must be nonempty and cannot start with '-' or contain control characters.")
+    if not isinstance(cfg.user, str) or not isinstance(cfg.password_file, str) \
+            or any(ord(c) < 32 for c in cfg.user + cfg.password_file):
+        raise ValueError("Invalid virtual-machine user or password-file path.")
+    if cfg.tool == "virtualbox" and not (cfg.user and cfg.password_file):
+        raise ValueError("VirtualBox needs --user and --password-file.")
 
 
 def configure(os_name: str, tool: str, name: str, user: str = "", password_file: str = "") -> VMConfig:
@@ -63,18 +83,21 @@ def configure(os_name: str, tool: str, name: str, user: str = "", password_file:
         if not os.path.isfile(password_file):
             raise ValueError(f"No such password file: {password_file}")
     cfg = VMConfig(os_name, tool, name, user, password_file)
-    configs = load()
-    configs[os_name] = cfg
-    save(configs)
+    _validate_config(cfg)
+    with file_lock(_config_path() + ".lock"):
+        configs = load()
+        configs[os_name] = cfg
+        save(configs)
     return cfg
 
 
 def remove(os_name: str) -> bool:
-    configs = load()
-    if os_name not in configs:
-        return False
-    del configs[os_name]
-    save(configs)
+    with file_lock(_config_path() + ".lock"):
+        configs = load()
+        if os_name not in configs:
+            return False
+        del configs[os_name]
+        save(configs)
     return True
 
 
@@ -131,11 +154,18 @@ def plan_windows_app(info, args: list[str]):
 
     # VirtualBox: copy the app (with its folder, if small) into the VM, then start it as the configured user.
     folder = os.path.dirname(info.executable)
-    app_name = os.path.splitext(os.path.basename(info.executable))[0] or "app"
+    filename = os.path.basename(info.executable)
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', filename) or filename.endswith((" ", ".")):
+        raise runners.UnsupportedApp("This filename is not valid in the Windows VM.",
+                                     "Rename the application to a valid Windows filename first.")
+    app_name = os.path.splitext(filename)[0] or "app"
     guest_folder = ntpath.join(GUEST_DIR, app_name)
     guest_exe = ntpath.join(guest_folder, os.path.basename(info.executable))
     auth = ["--username", cfg.user, "--passwordfile", cfg.password_file]
-    whole_folder = _folder_size(folder, COPY_FOLDER_LIMIT) <= COPY_FOLDER_LIMIT
+    personal_folders = {os.path.realpath(os.path.expanduser("~")), os.path.abspath(os.sep)}
+    whole_folder = (os.path.realpath(folder) not in personal_folders
+                    and os.path.basename(folder).lower() not in ("downloads", "desktop", "documents")
+                    and _folder_size(folder, COPY_FOLDER_LIMIT) <= COPY_FOLDER_LIMIT)
     sources = [os.path.join(folder, n) for n in sorted(os.listdir(folder))] if whole_folder else [info.executable]
     notes.append("Copied into the VM at " + guest_folder +
                  (" with the files next to it." if whole_folder else " (its folder is too big to copy, so the app only)."))
@@ -158,10 +188,15 @@ COPY_FOLDER_LIMIT = 500 * 1024 * 1024
 
 def _folder_size(folder: str, stop_after: int) -> int:
     total = 0
-    for dirpath, _, files in os.walk(folder):
+    for dirpath, dirs, files in os.walk(folder):
+        if any(os.path.islink(os.path.join(dirpath, n)) for n in [*dirs, *files]):
+            return stop_after + 1  # never copy a symlink's unrelated target into a guest
         for f in files:
             try:
-                total += os.lstat(os.path.join(dirpath, f)).st_size
+                entry = os.lstat(os.path.join(dirpath, f))
+                if not stat.S_ISREG(entry.st_mode):
+                    return stop_after + 1
+                total += entry.st_size
             except OSError:
                 pass
             if total > stop_after:

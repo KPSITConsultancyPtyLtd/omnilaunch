@@ -63,18 +63,30 @@ class ProvisionTests(TmpCase):
         """Non-dry-run: picks the stable build from the release list, unpacks it, clears quarantine."""
         self.host("macos", "arm64")
         apps = os.path.join(self.d, "Applications")
-        releases = [{"assets": [{"name": "wine-devel-11.16-osx64.tar.xz", "browser_download_url": "u-devel"}]},
-                    {"assets": [{"name": "wine-stable-11.0-osx64.tar.xz", "browser_download_url": "u-stable"}]}]
+        import hashlib
+        import io
+        import tarfile
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:xz") as tar:
+            member = tarfile.TarInfo("Wine Stable.app/Contents/Resources/wine/bin/wine")
+            member.size, member.mode = 4, 0o755
+            tar.addfile(member, io.BytesIO(b"wine"))
+        archive = payload.getvalue()
+        releases = [{"assets": [{"name": "wine-devel-11.16-osx64.tar.xz", "browser_download_url": "https://example.com/devel"}]},
+                    {"assets": [{"name": "wine-stable-11.0-osx64.tar.xz", "browser_download_url": "https://example.com/stable",
+                                 "digest": "sha256:" + hashlib.sha256(archive).hexdigest()}]}]
         ran, fetched = [], []
 
         def fake_fetch(url, dest=None):
             fetched.append(url)
-            return json.dumps(releases).encode() if dest is None else b""
+            if dest:
+                with open(dest, "wb") as f:
+                    f.write(archive)
+                return b""
+            return json.dumps(releases).encode()
 
         def fake_run(argv, **kw):
             ran.append(argv)
-            if argv[0] == "tar":
-                os.makedirs(os.path.join(apps, "Wine Stable.app"), exist_ok=True)
             return mock.Mock(returncode=0)
 
         with mock.patch.object(provision, "_fetch", fake_fetch), \
@@ -84,9 +96,10 @@ class ProvisionTests(TmpCase):
                 mock.patch.object(runners, "rosetta_installed", return_value=True), \
                 mock.patch.object(runners, "find_wine", return_value=None):
             quiet(provision.install, "wine")
-        self.assertEqual(fetched[1], "u-stable")
-        self.assertEqual(ran[0][:2], ["tar", "-xJf"])
-        self.assertEqual(ran[1][:3], ["xattr", "-dr", "com.apple.quarantine"])
+        self.assertEqual(fetched[1], "https://example.com/stable")
+        self.assertEqual(ran[0][:3], ["xattr", "-dr", "com.apple.quarantine"])
+        with open(os.path.join(apps, "Wine Stable.app", "Contents", "Resources", "wine", "bin", "wine"), "rb") as f:
+            self.assertEqual(f.read(), b"wine")
 
     def test_pick_release_asset_falls_back(self):
         rel = [{"assets": [{"name": "wine-devel-9.osx64.tar.xz", "browser_download_url": "d"}]}]

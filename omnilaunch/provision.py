@@ -7,6 +7,7 @@ Each component knows whether it's installed and how to install it on this kind o
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
 import os
 import re
@@ -14,11 +15,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import tarfile
+import zipfile
 import urllib.request
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import runners
+from . import archives, runners
+from .storage import file_lock
 
 LINUX_GUI_IMAGE = runners.LINUX_GUI_IMAGE
 # Common libraries graphical Linux apps expect, so most of them start without extra setup.
@@ -41,13 +47,15 @@ BOX64_DOCKERFILE = r"""# Stage 1: build the newest Box64 release (Debian's packa
 # that real Windows programs use). Built on the machine's own CPU and cross-compiled to ARM64 when
 # that CPU isn't ARM, so it's fast either way.
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS box64
-ARG BOX64_TAG
+ARG BOX64_COMMIT
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl cmake make python3 git \
       $( [ "$(dpkg --print-architecture)" = arm64 ] && echo gcc g++ || echo gcc-aarch64-linux-gnu g++-aarch64-linux-gnu ) \
     && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /src /out/lib && curl -fsSL "https://github.com/ptitSeb/box64/archive/refs/tags/${BOX64_TAG}.tar.gz" \
-      | tar -xz -C /src --strip-components=1 \
+RUN test "${#BOX64_COMMIT}" = 40 && mkdir -p /src /out/lib \
+    && git -C /src init && git -C /src remote add origin https://github.com/ptitSeb/box64.git \
+    && git -C /src fetch --depth 1 origin "$BOX64_COMMIT" \
+    && git -C /src checkout --detach FETCH_HEAD && test "$(git -C /src rev-parse HEAD)" = "$BOX64_COMMIT" \
     && CC=$( [ "$(dpkg --print-architecture)" = arm64 ] && echo gcc || echo aarch64-linux-gnu-gcc ) \
     && cmake -S /src -B /build -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=$CC \
          -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
@@ -66,8 +74,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 COPY --from=box64 /out/box64 /usr/local/bin/box64
 COPY --from=box64 /out/lib/ /usr/lib/box64-x86_64-linux-gnu/
-RUN curl -fsSL "$WINE_URL" -o /tmp/wine.tar.xz \
-    && if [ -n "$WINE_SHA256" ]; then echo "$WINE_SHA256  /tmp/wine.tar.xz" | sha256sum -c -; fi \
+RUN test "${#WINE_SHA256}" = 64 \
+    && curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 1800 "$WINE_URL" -o /tmp/wine.tar.xz \
+    && echo "$WINE_SHA256  /tmp/wine.tar.xz" | sha256sum -c - \
     && mkdir -p /opt/wine && tar -xJf /tmp/wine.tar.xz -C /opt/wine --strip-components=1 \
     && rm /tmp/wine.tar.xz
 ENV PATH=/opt/wine/bin:$PATH BOX64_NOBANNER=1 BOX64_LOG=0
@@ -75,7 +84,7 @@ ENV PATH=/opt/wine/bin:$PATH BOX64_NOBANNER=1 BOX64_LOG=0
 WINE_X64_PATTERNS = [r"^wine-\d+\.0-amd64-wow64\.tar\.xz$", r"^wine-[\d.]+-amd64-wow64\.tar\.xz$"]
 
 WINE_RELEASES_API = "https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases?per_page=30"
-XQUARTZ_RELEASES_API = "https://api.github.com/repos/XQuartz/XQuartz/releases?per_page=5"
+XQUARTZ_RELEASES_API = "https://api.github.com/repos/XQuartz/XQuartz/releases?per_page=100"
 
 
 class SetupError(Exception):
@@ -135,29 +144,76 @@ class Installer:
 
 # ---------------------------------------------------------------- downloads
 
+MAX_METADATA_BYTES = 32 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024 * 1024
+
+
+def _https_url(url: str) -> str:
+    """Downloads and redirects must stay on authenticated HTTPS, without URL credentials."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        valid = (parsed.scheme == "https" and parsed.hostname and not parsed.username
+                 and not parsed.password and parsed.port in (None, 443)
+                 and not any(ord(c) < 33 or ord(c) == 127 for c in url))
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
+        raise SetupError("Refusing a download URL that is not HTTPS or contains credentials/control characters.")
+    return url
+
+
+class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _https_url(newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and urllib.parse.urlsplit(req.full_url).netloc != urllib.parse.urlsplit(newurl).netloc:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
 def _fetch(url: str, dest: str | None = None, attempts: int = 3) -> bytes:
     """Download, retrying a couple of times: networks (and GitHub's API) drop connections now and then."""
-    import time
-    for attempt in range(attempts):
-        try:
-            return _fetch_once(url, dest)
-        except (subprocess.CalledProcessError, OSError):
-            if attempt == attempts - 1:
-                raise
-            time.sleep(2 * (attempt + 1))
-    return b""
+    _https_url(url)
+    if attempts < 1:
+        raise ValueError("attempts must be positive")
+    temporary = None
+    if dest:
+        fd, temporary = tempfile.mkstemp(prefix=".download-", dir=os.path.dirname(os.path.abspath(dest)))
+        os.close(fd)
+    try:
+        for attempt in range(attempts):
+            try:
+                data = _fetch_once(url, temporary)
+                if dest:
+                    os.replace(temporary, dest)
+                return data
+            except (subprocess.SubprocessError, OSError) as e:
+                if attempt == attempts - 1:
+                    raise SetupError(f"Download failed after {attempts} attempts: {url}") from e
+                time.sleep(2 * (attempt + 1))
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+    raise AssertionError("unreachable")
 
 
 def _fetch_once(url: str, dest: str | None = None) -> bytes:
     """Download with curl when available (it uses the system's certificates), else urllib."""
+    _https_url(url)
     curl = shutil.which("curl")
+    limit = MAX_DOWNLOAD_BYTES if dest else MAX_METADATA_BYTES
     headers = ["User-Agent: omnilaunch"]
     secret_headers = []
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and any(ord(c) < 33 or ord(c) == 127 for c in token):
+        raise SetupError("The GitHub token contains invalid characters.")
     if token and url.startswith("https://api.github.com/"):
         secret_headers.append(f"Authorization: Bearer {token}")   # avoids GitHub's low anonymous rate limit
     if curl:
-        argv = [curl, "-fsSL", "--proto", "=https", "--tlsv1.2"]
+        argv = [curl, "-q", "-fsSL", "--globoff", "--proto", "=https", "--proto-redir", "=https",
+                "--tlsv1.2", "--connect-timeout", "30", "--max-time", "1800" if dest else "120",
+                "--speed-limit", "1024", "--speed-time", "60", "--max-redirs", "5",
+                "--max-filesize", str(limit)]
         for h in headers:
             argv += ["-H", h]
         # The token goes in through stdin, not the command line, where other users could see it.
@@ -166,25 +222,43 @@ def _fetch_once(url: str, dest: str | None = None) -> bytes:
             argv += ["-H", "@-"]
         argv.append(url)
         if dest:
-            subprocess.run([*argv, "-o", dest], check=True, input=stdin)
+            subprocess.run([*argv, "-o", dest], check=True, input=stdin, timeout=1810)
+            if os.path.getsize(dest) > limit:
+                raise SetupError("Download exceeds the permitted size.")
             return b""
-        return subprocess.run(argv, check=True, capture_output=True, input=stdin).stdout
+        data = subprocess.run(argv, check=True, capture_output=True, input=stdin, timeout=130).stdout
+        if len(data) > limit:
+            raise SetupError("Download metadata exceeds the permitted size.")
+        return data
     headers += secret_headers
     req = urllib.request.Request(url, headers=dict(h.split(": ", 1) for h in headers))
-    with urllib.request.urlopen(req, timeout=120) as r:
-        data = r.read()
-    if dest:
-        with open(dest, "wb") as f:
-            f.write(data)
-        return b""
-    return data
+    opener = urllib.request.build_opener(_HTTPSRedirect())
+    deadline = time.monotonic() + (1800 if dest else 120)
+    with opener.open(req, timeout=60) as r:
+        _https_url(r.geturl())
+        total, chunks = 0, []
+        with open(dest, "wb") if dest else contextlib.nullcontext() as output:
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Download exceeded its time limit.")
+                chunk = r.read(min(1 << 20, limit - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise SetupError("Download exceeds the permitted size.")
+                if output:
+                    output.write(chunk)
+                else:
+                    chunks.append(chunk)
+    return b"" if dest else b"".join(chunks)
 
 
 def _find_asset(releases: list[dict], patterns: list[str]) -> dict:
     for pattern in patterns:
         rx = re.compile(pattern, re.IGNORECASE)
         for rel in releases:
-            if rel.get("draft"):
+            if rel.get("draft") or rel.get("prerelease"):
                 continue
             for asset in rel.get("assets", []):
                 if rx.search(asset.get("name", "")):
@@ -219,22 +293,28 @@ def _hash_file(path: str, algorithm: str) -> str:
 
 
 def download_release_asset(releases: list[dict], patterns: list[str], folder: str,
-                           require_digest: bool = False) -> str:
+                           require_digest: bool = True) -> str:
     """Downloads the newest matching release file into folder and checks it against the SHA-256 that
     GitHub publishes for it. A mismatch is always an error; a missing checksum is one if require_digest.
     Returns the file's path."""
     name, url = pick_release_asset(releases, patterns)
+    if not isinstance(name, str) or name in ("", ".", "..") or any(c in name for c in "/\\:") \
+            or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise SetupError("The release contains an unsafe download filename.")
+    _https_url(url)
     expected = asset_sha256(releases, patterns)
     if expected is None and require_digest:
         raise SetupError(f"{name} has no published checksum, so it can't be verified. Not installing it.")
     path = os.path.join(folder, name)
-    _fetch(url, path)
-    if expected is not None:
-        actual = sha256_file(path)
-        if actual != expected:
-            os.remove(path)
-            raise SetupError(f"{name} didn't match its published checksum (expected {expected}, got {actual}). "
-                             "The download was damaged or tampered with, so it was deleted.")
+    with tempfile.TemporaryDirectory(prefix=".verify-", dir=folder) as staging:
+        pending = os.path.join(staging, name)
+        _fetch(url, pending)
+        if expected is not None:
+            actual = sha256_file(pending)
+            if actual != expected:
+                raise SetupError(f"{name} didn't match its published checksum (expected {expected}, got {actual}). "
+                                 "The download was damaged or tampered with, so it was deleted.")
+        os.replace(pending, path)
     return path
 
 
@@ -272,16 +352,27 @@ def _install_wine(inst: Installer) -> None:
         return
     releases = json.loads(_fetch(WINE_RELEASES_API))
     patterns = [r"^wine-stable.*\.tar\.xz$", r"^wine-devel.*\.tar\.xz$"]
-    tmp = tempfile.mkdtemp(prefix="omnilaunch-")
-    inst.log(f"downloading {pick_release_asset(releases, patterns)[0]} ...")
-    archive = download_release_asset(releases, patterns, tmp)
     os.makedirs(apps, exist_ok=True)
-    inst.run(["tar", "-xJf", archive, "-C", apps])
-    for app in os.listdir(apps):
-        if app.startswith("Wine") and app.endswith(".app"):
-            # Not notarised by Apple: clear the quarantine flag so macOS lets it run.
-            inst.run(["xattr", "-dr", "com.apple.quarantine", os.path.join(apps, app)])
-    shutil.rmtree(tmp, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=".omnilaunch-", dir=apps) as tmp:
+        inst.log(f"downloading {pick_release_asset(releases, patterns)[0]} ...")
+        archive = download_release_asset(releases, patterns, tmp)
+        unpacked = os.path.join(tmp, "unpacked")
+        _extract(archive, unpacked)
+        bundles = [name for name in os.listdir(unpacked)
+                   if name.startswith("Wine") and name.endswith(".app")
+                   and os.path.isdir(os.path.join(unpacked, name))
+                   and not os.path.islink(os.path.join(unpacked, name))]
+        if len(bundles) != 1:
+            raise SetupError("The Wine download must contain one Wine application bundle.")
+        bundle = os.path.join(unpacked, bundles[0])
+        archives.validate_tree(bundle)
+        candidates = [os.path.join(bundle, "Contents", "Resources", runtime, "bin", "wine")
+                      for runtime in ("wine", "start")]
+        if not any(os.path.isfile(wine) and os.access(wine, os.X_OK) for wine in candidates):
+            raise SetupError("The Wine download contains no executable Wine runtime.")
+        # Only the checksum-verified bundle we just downloaded is approved. Never alter other apps.
+        inst.run(["xattr", "-dr", "com.apple.quarantine", bundle])
+        archives.replace_tree(bundle, os.path.join(apps, bundles[0]))
 
 
 def _install_proton(inst: Installer) -> None:
@@ -299,14 +390,18 @@ def _install_proton(inst: Installer) -> None:
     if inst.dry_run:
         return
     releases = json.loads(_fetch(UMU_RELEASES_API))
-    tmp = tempfile.mkdtemp(prefix="omnilaunch-")
-    inst.log(f"downloading {pick_release_asset(releases, UMU_ZIPAPP_PATTERNS)[0]} ...")
-    archive = download_release_asset(releases, UMU_ZIPAPP_PATTERNS, tmp)
-    os.makedirs(dest, exist_ok=True)
-    inst.run(["tar", "-xf", archive, "-C", dest])
-    shutil.rmtree(tmp, ignore_errors=True)
-    if not runners.find_umu():
-        raise SetupError("umu-launcher downloaded, but its umu-run program wasn't found inside.")
+    os.makedirs(runners.data_dir(), mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".omnilaunch-", dir=runners.data_dir()) as tmp:
+        inst.log(f"downloading {pick_release_asset(releases, UMU_ZIPAPP_PATTERNS)[0]} ...")
+        archive = download_release_asset(releases, UMU_ZIPAPP_PATTERNS, tmp)
+        unpacked = os.path.join(tmp, "unpacked")
+        _extract(archive, unpacked)
+        executables = [os.path.join(folder, "umu-run") for folder, _, files in os.walk(unpacked, followlinks=False)
+                       if "umu-run" in files and os.path.isfile(os.path.join(folder, "umu-run"))
+                       and os.access(os.path.join(folder, "umu-run"), os.X_OK)]
+        if len(executables) != 1:
+            raise SetupError("umu-launcher downloaded, but its executable umu-run program wasn't found inside.")
+        archives.replace_tree(unpacked, dest)
 
 
 def _install_rosetta(inst: Installer) -> None:
@@ -340,8 +435,10 @@ def _install_xquartz(inst: Installer) -> None:
         releases = json.loads(_fetch(XQUARTZ_RELEASES_API))
         patterns = [r"^XQuartz-[\d.]+\.pkg$"]
         inst.log(f"downloading {pick_release_asset(releases, patterns)[0]} ...")
-        pkg = download_release_asset(releases, patterns, tempfile.mkdtemp(prefix="omnilaunch-"))
-        inst.run(["open", "-W", pkg])   # Apple's installer window; waits until it closes
+        with tempfile.TemporaryDirectory(prefix="omnilaunch-") as tmp:
+            pkg = download_release_asset(releases, patterns, tmp)
+            inst.run(["/usr/sbin/pkgutil", "--check-signature", pkg])
+            inst.run(["open", "-W", pkg])   # Apple's installer window; waits until it closes
     # Let containers connect to the Mac's display over the local network.
     inst.run(["defaults", "write", "org.xquartz.X11", "nolisten_tcp", "-bool", "false"])
 
@@ -353,16 +450,17 @@ def _install_linux_gui(inst: Installer) -> None:
     inst.run([engine or "docker", "build", "-t", LINUX_GUI_IMAGE, "-"], input=LINUX_GUI_DOCKERFILE.encode())
 
 
+def _extract(archive: str, dest: str) -> None:
+    try:
+        archives.extract(archive, dest)
+    except (ValueError, OSError, tarfile.TarError, zipfile.BadZipFile) as e:
+        raise SetupError(f"Cannot safely unpack {os.path.basename(archive)}: {e}") from e
+
+
 def _unzip(inst: Installer, archive: str, dest: str) -> None:
-    os.makedirs(dest, exist_ok=True)
-    if runners.HOST_OS != "windows" and runners.which("unzip"):
-        inst.run(["unzip", "-q", "-o", archive, "-d", dest])      # keeps the executable flags
-        return
-    inst.log(f"$ unzip {archive} -> {dest}")
+    inst.note(f"unpack verified runtime {archive} into {dest}")
     if not inst.dry_run:
-        import zipfile
-        with zipfile.ZipFile(archive) as z:
-            z.extractall(dest)
+        _extract(archive, dest)
 
 
 def _install_android(inst: Installer) -> None:
@@ -374,28 +472,43 @@ def _install_android(inst: Installer) -> None:
     if inst.dry_run:
         inst.note(f"create the '{android.AVD_NAME}' virtual device")
         return
-    tmp = tempfile.mkdtemp(prefix="omnilaunch-android-")
+    os.makedirs(os.path.dirname(sdk), mode=0o700, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".omnilaunch-android-", dir=os.path.dirname(sdk))
     try:
+        staged_sdk = os.path.join(tmp, "sdk")
+        os.makedirs(staged_sdk)
         repo_index, image_index = _fetch(android.REPO_INDEX), _fetch(android.SYSIMG_INDEX)
         emulator_url = android.pick_emulator_url(repo_index)
         tools_url = android.pick_platform_tools_url(repo_index)
         api, image_url = android.pick_system_image(image_index, abi)
-        for label, url, index, dest in (
-                ("platform tools", tools_url, repo_index, sdk),
-                ("emulator", emulator_url, repo_index, sdk),
+        for label, url, index, dest, expected_dir in (
+                ("platform tools", tools_url, repo_index, staged_sdk, "platform-tools"),
+                ("emulator", emulator_url, repo_index, staged_sdk, "emulator"),
                 (f"Android {api} system image", image_url, image_index,
-                 os.path.join(sdk, "system-images", f"android-{api}", "google_apis"))):
+                 os.path.join(staged_sdk, "system-images", f"android-{api}", "google_apis"), abi)):
             archive = os.path.join(tmp, os.path.basename(url))
-            inst.log(f"downloading {label} ...")
-            _fetch(url, archive)
             expected = android.archive_sha1(index, url)
             if expected is None:
                 raise SetupError(f"Google's index lists no checksum for the {label}, so it can't be verified.")
+            inst.log(f"downloading {label} ...")
+            _fetch(url, archive)
             actual = _hash_file(archive, "sha1")
             if actual != expected:
                 raise SetupError(f"The {label} download didn't match Google's published checksum "
                                  f"(expected {expected}, got {actual}). It may be damaged or tampered with.")
-            _unzip(inst, archive, dest)
+            unpacked = os.path.join(tmp, "unpacked-" + expected_dir)
+            _unzip(inst, archive, unpacked)
+            component = os.path.join(unpacked, expected_dir)
+            if not os.path.isdir(component) or os.path.islink(component):
+                raise SetupError(f"The {label} archive has an unexpected layout.")
+            archives.validate_tree(component)
+            os.makedirs(dest, exist_ok=True)
+            os.replace(component, os.path.join(dest, expected_dir))
+        for executable in (os.path.join(staged_sdk, "emulator", android._exe("emulator")),
+                           os.path.join(staged_sdk, "platform-tools", android._exe("adb"))):
+            if not os.path.isfile(executable):
+                raise SetupError("The Android download contains no emulator or adb executable.")
+        archives.replace_tree(staged_sdk, sdk)
         android.write_avd(api, abi)
         inst.log(f"created the '{android.AVD_NAME}' virtual device (Android {api})")
     except ValueError as e:
@@ -411,16 +524,20 @@ def _install_box64(inst: Installer) -> None:
     if inst.dry_run:
         inst.note("find the newest Box64 release (github.com/ptitSeb/box64) and Intel (amd64-wow64) Wine "
                   "build (github.com/Kron4ek/Wine-Builds)")
-        url, tag, sha = "<wine-amd64-wow64.tar.xz>", "<box64 release>", ""
+        url, commit, sha = "<wine-amd64-wow64.tar.xz>", "<box64 commit>", "<wine SHA-256>"
     else:
         wine_releases = json.loads(_fetch(WINE_X64_RELEASES_API))
         name, url = pick_release_asset(wine_releases, WINE_X64_PATTERNS)
-        sha = asset_sha256(wine_releases, WINE_X64_PATTERNS) or ""
+        sha = asset_sha256(wine_releases, WINE_X64_PATTERNS)
+        if sha is None:
+            raise SetupError("The Wine release has no published SHA-256 checksum; it cannot be installed safely.")
+        _https_url(url)
         tag = newest_release_tag(json.loads(_fetch(BOX64_RELEASES_API)))
-        inst.log(f"using {name} and Box64 {tag}")
+        commit = release_commit("ptitSeb/box64", tag)
+        inst.log(f"using {name} and Box64 {tag} ({commit})")
     inst.run([engine or "docker", "build", "--platform", "linux/arm64", "-t", runners.BOX64_IMAGE,
               "--build-arg", f"WINE_URL={url}", "--build-arg", f"WINE_SHA256={sha}",
-              "--build-arg", f"BOX64_TAG={tag}", "-"],
+              "--build-arg", f"BOX64_COMMIT={commit}", "-"],
              input=BOX64_DOCKERFILE.encode())
 
 
@@ -429,6 +546,22 @@ def newest_release_tag(releases: list) -> str:
         if not rel.get("draft") and not rel.get("prerelease") and rel.get("tag_name"):
             return rel["tag_name"]
     raise SetupError("Couldn't find a Box64 release. Check your internet connection and try again.")
+
+
+def release_commit(repository: str, tag: str) -> str:
+    """Resolve a release tag once, then build that immutable commit rather than a moving ref."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise SetupError("Invalid source repository.")
+    url = f"https://api.github.com/repos/{repository}/commits/{urllib.parse.quote(tag, safe='')}"
+    revision = json.loads(_fetch(url)).get("sha", "")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise SetupError("The source release could not be resolved to an immutable commit.")
+    return revision
+
+
+def _install_waydroid(inst: Installer) -> None:
+    from . import android
+    inst.run(["sudo", android.waydroid(), "init"])
 
 
 def _install_darling(inst: Installer) -> None:
@@ -469,7 +602,10 @@ def components() -> dict[str, Component]:
         out.append(Component("darling", "Darling (runs Mac command-line tools)", lambda: bool(runners.which("darling")),
                              _install_darling))
     if host == "linux" and runners.which("waydroid"):
-        pass   # Waydroid already provides Android apps
+        from . import android
+        if not android.waydroid_ready():
+            out.append(Component("android", "Waydroid Android system image", android.waydroid_ready,
+                                 _install_waydroid, size="about 1 GB"))
     else:
         from . import android
         notes = {"windows": "If the emulator won't start, turn on 'Windows Hypervisor Platform' in "
@@ -499,11 +635,19 @@ def install(name: str, dry_run: bool = False, log: Callable[[str], None] = print
             _seen.add(dep)
             sub = install(dep, dry_run, log, _seen, gui)
             inst.steps += sub.steps
-    if comp.is_installed() and not dry_run:
-        log(f"{comp.label}: already installed.")
-        return inst
-    log(f"Setting up {comp.label} ...")
-    comp.install(inst)
+    # Serialize installs of a component and recheck after acquiring the lock: double-clicking
+    # two apps must not unpack both downloads into the same runtime at the same time.
+    lock = contextlib.nullcontext() if dry_run else file_lock(
+        os.path.join(runners.ensure_private_data_dir(), "locks", "setup-" + name + ".lock"))
+    try:
+        with lock:
+            if comp.is_installed() and not dry_run:
+                log(f"{comp.label}: already installed.")
+                return inst
+            log(f"Setting up {comp.label} ...")
+            comp.install(inst)
+    except (OSError, ValueError) as e:
+        raise SetupError(str(e)) from e
     if comp.note:
         log(comp.note)
     return inst

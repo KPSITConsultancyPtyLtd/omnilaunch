@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "repository": "ghcr.io/kpsitconsultancyptyltd/omnilaunch-os",
+  "channel": "latest",
+  "certificateIdentity": "https://github.com/KPSITConsultancyPtyLtd/omnilaunch/.github/workflows/distro.yml@refs/heads/main",
+  "certificateOidcIssuer": "https://token.actions.githubusercontent.com"
+}

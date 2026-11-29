@@ -10,14 +10,14 @@ RUN bash /tmp/kernel.sh && rm /tmp/kernel.sh
 
 # 2. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).
 FROM base AS nvidia
-COPY distro/build/nvidia-kmod.sh distro/build/rpmfusion.sh /tmp/
+COPY distro/build/nvidia-kmod.sh distro/build/rpmfusion.sh distro/build/verify-module-signature.py /tmp/
 RUN --mount=type=secret,id=mok_key --mount=type=secret,id=mok_cert bash /tmp/nvidia-kmod.sh
 
 # 3. Box64, the newest release, built for ARM in a throwaway stage (ARM only; empty elsewhere).
 FROM base AS box64
 COPY omnilaunch /src/omnilaunch
 COPY distro/build/box64.sh /tmp/box64.sh
-RUN bash /tmp/box64.sh /src
+RUN --mount=type=secret,id=github_token export GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && bash /tmp/box64.sh /src
 
 # 4. OmniLaunch OS.
 FROM base
@@ -32,6 +32,7 @@ COPY omnilaunch /src/omnilaunch
 COPY bin /src/bin
 COPY LICENSE NOTICE /src/
 COPY distro/build /src/distro/build
+COPY distro/signing /src/distro/signing
 
 # The GitHub token (optional) only avoids GitHub's download rate limit when finding release builds.
 RUN --mount=type=secret,id=github_token \

@@ -7,11 +7,14 @@ Windows with a Zone.Identifier stream. Once the user says yes, that file isn't a
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import stat
 import subprocess
 import sys
 
 from . import runners
+from .storage import atomic_write, file_lock
 
 
 def downloaded_from(path: str) -> str | None:
@@ -41,9 +44,48 @@ def _store() -> str:
     return os.path.join(runners.data_dir(), "trusted-downloads.json")
 
 
+def _hash_regular(path: str, digest) -> None:
+    with open(path, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise OSError("The app contains a non-regular file.")
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+        after = os.fstat(stream.fileno())
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        raise OSError("The app changed while its identity was being checked.")
+
+
 def _key(path: str) -> str:
-    st = os.stat(path)
-    return f"{os.path.realpath(path)}|{st.st_size}|{st.st_mtime_ns}"   # a changed file is asked about again
+    digest = hashlib.sha256()
+    if os.path.isdir(path):
+        # macOS .app bundles are directories. Hash their contents as well as their layout;
+        # a folder's mtime alone says nothing about modifications to an executable inside it.
+        root = os.path.realpath(path)
+        count = 0
+        for folder, dirs, files in os.walk(root, followlinks=False):
+            dirs.sort()
+            for name in sorted([*dirs, *files]):
+                count += 1
+                if count > 100_000:
+                    raise OSError("The app bundle contains too many files to verify.")
+                entry = os.path.join(folder, name)
+                digest.update(os.path.relpath(entry, root).encode("utf-8", "surrogateescape") + b"\0")
+                if os.path.islink(entry):
+                    if os.path.commonpath((root, os.path.realpath(entry))) != root:
+                        raise OSError("The app bundle links to files outside itself.")
+                    digest.update(b"link\0" + os.readlink(entry).encode("utf-8", "surrogateescape") + b"\0")
+                elif os.path.isfile(entry):
+                    digest.update(b"file\0")
+                    _hash_regular(entry, digest)
+                elif os.path.isdir(entry):
+                    digest.update(b"directory\0")
+                else:
+                    raise OSError("The app bundle contains a non-regular file.")
+    else:
+        _hash_regular(path, digest)
+    return f"sha256:{digest.hexdigest()}|{os.path.realpath(path)}"
 
 
 def _load() -> dict:
@@ -56,17 +98,21 @@ def _load() -> dict:
 
 
 def is_trusted(path: str) -> bool:
-    return _key(path) in _load()
+    try:
+        return _load().get(_key(path)) is True
+    except OSError:
+        return False
 
 
-def trust(path: str) -> None:
-    data = _load()
-    data[_key(path)] = True
-    os.makedirs(runners.data_dir(), exist_ok=True)
-    tmp = _store() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, _store())
+def trust(path: str, expected_key: str | None = None) -> None:
+    key = _key(path)
+    if expected_key is not None and key != expected_key:
+        raise OSError("The app changed while waiting for permission. Open it again to review the new file.")
+    runners.ensure_private_data_dir()
+    with file_lock(_store() + ".lock"):
+        data = _load()
+        data[key] = True
+        atomic_write(_store(), json.dumps(data))
 
 
 def confirm_open(path: str, gui: bool) -> bool:
@@ -78,8 +124,14 @@ def confirm_open(path: str, gui: bool) -> bool:
     from . import desktop
     name = os.path.basename(path)
     if desktop._no_dialogs():
-        print(f"[omnilaunch] note: {name} was downloaded from {origin}", file=sys.stderr)
-        return True
+        print(f"[omnilaunch] cannot confirm opening the downloaded app {name}; "
+              "run it explicitly from a terminal to approve it.", file=sys.stderr)
+        return False
+    try:
+        identity = _key(path)
+    except OSError as e:
+        print(f"[omnilaunch] {e}", file=sys.stderr)
+        return False
     where = "the internet" if origin == "the internet" else origin
     ok = desktop.ask("Open an app from the internet?",
                      f"“{name}” was downloaded from {where}.\n\n"
@@ -87,5 +139,9 @@ def confirm_open(path: str, gui: bool) -> bool:
                      "Open it only if you trust where it came from.",
                      yes="Open", no="Cancel")
     if ok:
-        trust(path)
+        try:
+            trust(path, identity)
+        except OSError as e:
+            print(f"[omnilaunch] {e}", file=sys.stderr)
+            return False
     return ok

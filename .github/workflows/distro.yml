@@ -1,19 +1,20 @@
 name: distro
 
-# Builds OmniLaunch OS for PCs (x86_64) and ARM (aarch64): the OS image, checks it, publishes it to
-# ghcr.io (installed systems update from there), then a live USB .iso with an installer. ISOs are kept
-# for one day under the run's Artifacts. Rebuilt weekly so the kernel, drivers and apps stay current.
+# Pull requests build and test local images without publishing. Releases first publish
+# immutable candidates, then sign/scan/boot both architectures before moving update tags.
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 16 * * 5"     # Saturdays 3:17am Sydney time
+    - cron: "17 16 * * 5"
   push:
     branches: [main]
+    paths: ["distro/**", "omnilaunch/**", "bin/**", ".github/workflows/distro.yml"]
+  pull_request:
     paths: ["distro/**", "omnilaunch/**", "bin/**", ".github/workflows/distro.yml"]
 
 concurrency:
   group: distro-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -21,10 +22,12 @@ permissions:
 env:
   IMAGE: ghcr.io/kpsitconsultancyptyltd/omnilaunch-os
   TITANOBOA_COMMIT: 5c457c3d0518bd17e754be0fd98a60d29d26abb4
+  ISO_BUILDER: quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
 
 jobs:
-  build:
-    name: OmniLaunch OS (${{ matrix.arch }})
+  validate:
+    name: Validate image (${{ matrix.arch }})
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -36,8 +39,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-      packages: write      # publishes the OS image
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -66,9 +68,125 @@ jobs:
 
       - name: Validate distro shell scripts
         run: |
-          for f in $(find distro -type f -name '*.sh') distro/build/omnilaunch-os distro/build/omnilaunch-os-apps \
-                   distro/build/omnilaunch-os-welcome distro/build/omnilaunch-os-verify-updates; do bash -n "$f" || exit 1; done
-          python3 -m py_compile distro/build/set-defaults.py distro/build/compat-test.py
+          find distro -type f -name '*.sh' -print0 | while IFS= read -r -d '' f; do bash -n "$f"; done
+          for f in distro/build/omnilaunch-os distro/build/omnilaunch-os-apps \
+                   distro/build/omnilaunch-os-welcome distro/build/omnilaunch-os-verify-updates; do bash -n "$f"; done
+          python3 -m py_compile distro/build/set-defaults.py distro/build/compat-test.py distro/build/omnilaunch-os-verify-image
+
+      - name: Build review image without signing credentials
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          umask 077
+          trap 'rm -f "$WORK/tmp/token"' EXIT
+          printf '%s' "$GITHUB_TOKEN" > "$WORK/tmp/token"
+          sudo TMPDIR="$WORK/tmp" podman build --pull=newer \
+            --secret id=github_token,src="$WORK/tmp/token" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t localhost/omnilaunch-os:latest -f distro/Containerfile .
+          sudo podman image prune -f >/dev/null
+      - name: Check the review image
+        run: sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" localhost/omnilaunch-os:latest bash /check.sh
+      - name: Run real Windows, Linux and Android app scenarios
+        timeout-minutes: 40
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          umask 077
+          trap 'rm -f "$WORK/tmp/token"' EXIT
+          printf '%s' "$GITHUB_TOKEN" > "$WORK/tmp/token"
+          sudo podman run --rm --privileged --device /dev/fuse -e REQUIRE_WINDOWS=1 \
+            -v "$WORK/tmp/token:/run/github-token:ro" \
+            -v "$PWD:/src:ro" localhost/omnilaunch-os:latest bash /src/distro/build/compat-test.sh
+      - name: Gate vendor security updates, scan language dependencies and produce SBOM
+        timeout-minutes: 45
+        run: bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$RUNNER_TEMP/security"
+      - name: Build a validation-only live image with installation disabled
+        run: |
+          sudo TMPDIR="$WORK/tmp" podman build --build-arg VALIDATION_ONLY=1 \
+            -t localhost/omnilaunch-os-live:latest -f distro/Containerfile.live .
+          sudo podman image prune -f >/dev/null
+      - name: Assemble the validation ISO (never published)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash distro/ci/make-iso.sh "$WORK" "$ARCH"
+      - name: Boot the validation ISO through UEFI and check the running guest
+        timeout-minutes: 45
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            x86_64) sudo apt-get install -yq qemu-system-x86 ovmf ;;
+            aarch64) sudo apt-get install -yq qemu-system-arm qemu-efi-aarch64 ;;
+          esac
+          if [[ -e /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          bash distro/ci/boot-iso.sh "$ISO" "$ARCH" "$RUNNER_TEMP/boot-logs"
+      - name: Upload validation boot diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: boot-logs-${{ matrix.arch }}
+          path: ${{ runner.temp }}/boot-logs
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Upload review security reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: security-${{ matrix.arch }}
+          path: ${{ runner.temp }}/security
+          if-no-files-found: warn
+          retention-days: 30
+
+  build:
+    name: Release candidate (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Make room and use the biggest disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell /usr/lib/jvm /opt/microsoft /opt/az \
+            /opt/google /usr/local/lib/node_modules /usr/share/miniconda /opt/pipx /usr/lib/google-cloud-sdk \
+            /usr/local/julia* /usr/local/share/chromium /opt/mssql-tools /usr/share/kotlinc || true
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          root_free=$(df --output=avail -k / | tail -1)
+          mnt_free=$(df --output=avail -k /mnt 2>/dev/null | tail -1 || echo 0)
+          if [ "${mnt_free:-0}" -gt "$root_free" ]; then work=/mnt/work; else work=/var/tmp/work; fi
+          sudo mkdir -p "$work/containers" "$work/tmp" "$work/iso"
+          sudo chmod 1777 "$work/tmp"
+          printf '[storage]\ndriver = "overlay"\nrunroot = "/run/containers/storage"\ngraphroot = "%s/containers"\n' "$work" | sudo tee /etc/containers/storage.conf
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          df -h / /mnt 2>/dev/null || df -h /
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq podman skopeo
+          podman --version
+
+      - name: Validate distro shell scripts
+        run: |
+          find distro -type f -name '*.sh' -print0 | while IFS= read -r -d '' f; do bash -n "$f"; done
+          for f in distro/build/omnilaunch-os distro/build/omnilaunch-os-apps \
+                   distro/build/omnilaunch-os-welcome distro/build/omnilaunch-os-verify-updates; do bash -n "$f"; done
+          python3 -m py_compile distro/build/set-defaults.py distro/build/compat-test.py distro/build/omnilaunch-os-verify-image
 
       - name: Build the OS image
         env:
@@ -77,230 +195,231 @@ jobs:
           MOK_CERT: ${{ secrets.MOK_CERT }}
         run: |
           umask 077
+          trap 'rm -f "$WORK/tmp/token" "$WORK/tmp/mok_key" "$WORK/tmp/mok_cert"' EXIT
           printf '%s' "$GITHUB_TOKEN" > "$WORK/tmp/token"
-          # Optional Secure Boot signing key for the NVIDIA driver (see distro/make-secure-boot-key.sh).
-          printf '%s' "$MOK_KEY" | base64 -d > "$WORK/tmp/mok_key" 2>/dev/null || : > "$WORK/tmp/mok_key"
-          printf '%s' "$MOK_CERT" | base64 -d > "$WORK/tmp/mok_cert" 2>/dev/null || : > "$WORK/tmp/mok_cert"
-          umask 022
-          [ -s "$WORK/tmp/mok_key" ] && echo "Signing the NVIDIA driver for Secure Boot" || echo "No MOK_KEY secret: NVIDIA driver unsigned"
+          if [[ -n "$MOK_KEY" || -n "$MOK_CERT" ]]; then
+            [[ -n "$MOK_KEY" && -n "$MOK_CERT" ]] || { echo "::error::MOK_KEY and MOK_CERT must be supplied together"; exit 1; }
+            printf '%s' "$MOK_KEY" | base64 --decode > "$WORK/tmp/mok_key"
+            printf '%s' "$MOK_CERT" | base64 --decode > "$WORK/tmp/mok_cert"
+          else
+            touch "$WORK/tmp/mok_key" "$WORK/tmp/mok_cert"
+          fi
           sudo TMPDIR="$WORK/tmp" podman build --pull=newer \
             --secret id=github_token,src="$WORK/tmp/token" \
             --secret id=mok_key,src="$WORK/tmp/mok_key" \
             --secret id=mok_cert,src="$WORK/tmp/mok_cert" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -t localhost/omnilaunch-os:latest -f distro/Containerfile .
-          rm -f "$WORK/tmp/token" "$WORK/tmp/mok_key" "$WORK/tmp/mok_cert"
           sudo podman image prune -f >/dev/null
-          sudo podman images
 
       - name: Check the OS image
         run: sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" localhost/omnilaunch-os:latest bash /check.sh
 
-      - name: Run real Windows, Linux and Android apps in the OS image
+      - name: Run real Windows, Linux and Android app scenarios
         timeout-minutes: 40
         env:
-          # Windows apps must work on both: Wine on PCs, Box64 + Wine on ARM (proven in CI).
           REQUIRE_WINDOWS: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # (sudo drops environment variables, so pass the value itself). The token, for GitHub's API rate
-          # limit, goes in as a private file rather than on the command line.
-          umask 077; printf '%s' "$GITHUB_TOKEN" > "$WORK/tmp/token"; umask 022
+          umask 077
+          trap 'rm -f "$WORK/tmp/token"' EXIT
+          printf '%s' "$GITHUB_TOKEN" > "$WORK/tmp/token"
           sudo podman run --rm --privileged --device /dev/fuse -e "REQUIRE_WINDOWS=$REQUIRE_WINDOWS" \
             -v "$WORK/tmp/token:/run/github-token:ro" \
             -v "$PWD:/src:ro" localhost/omnilaunch-os:latest bash /src/distro/build/compat-test.sh
-          rm -f "$WORK/tmp/token"
 
-      - name: Publish the OS image (installed systems update from here)
-        if: github.ref == 'refs/heads/main'
+      - name: Gate vendor security updates, scan language dependencies and produce SBOM
+        timeout-minutes: 45
+        run: bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$RUNNER_TEMP/security"
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: security-${{ matrix.arch }}
+          path: ${{ runner.temp }}/security
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Install the pinned signature verifier
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: sudo bash distro/build/install-cosign.sh
+
+      - name: Publish an immutable candidate (no update channels)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          trap 'sudo podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GITHUB_TOKEN" | sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          candidate="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          sudo podman push --retry 3 --digestfile "$WORK/tmp/digest" \
+            localhost/omnilaunch-os:latest "docker://$IMAGE:$candidate"
+          digest=$(cat "$WORK/tmp/digest")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/release-metadata"
+          ARCH="$ARCH" DIGEST="$digest" python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          p = Path(os.environ['RUNNER_TEMP']) / 'release-metadata' / (os.environ['ARCH'] + '.json')
+          p.write_text(json.dumps({'schemaVersion': 1, 'architecture': os.environ['ARCH'],
+              'repository': os.environ['IMAGE'], 'digest': os.environ['DIGEST'],
+              'revision': os.environ['GITHUB_SHA'],
+              'run': os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']}) + '\n')
+          PYCODE
+
+      - name: Sign and verify the candidate identity
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s' "$GITHUB_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          day=$(date -u +%Y%m%d)
-          for tag in "latest-${{ matrix.arch }}" "$day-${{ matrix.arch }}"; do
-            for attempt in 1 2 3; do
-              sudo podman push --digestfile "$WORK/tmp/digest" localhost/omnilaunch-os:latest "docker://$IMAGE:$tag" && break
-              [ $attempt = 3 ] && exit 1; sleep 20
-            done
-          done
-          echo "DIGEST=$(cat "$WORK/tmp/digest")" >> "$GITHUB_ENV"
-          sudo podman logout ghcr.io
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GITHUB_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes --annotations org.omnilaunch.release=candidate "$IMAGE@$DIGEST"
+          # Uses the same exact-identity policy as the installer and installed updater.
+          python3 distro/build/omnilaunch-os-verify-image --candidate --config distro/signing/trust.json "$IMAGE@$DIGEST"
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
-        if: github.ref == 'refs/heads/main' && hashFiles('distro/signing/cosign.pub') != ''
-
-      - name: Sign the OS image
-        if: github.ref == 'refs/heads/main' && hashFiles('distro/signing/cosign.pub') != ''
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the live USB image from the verified candidate
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
-          # Installed systems accept only signed updates, so never publish without signing.
-          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::distro/signing/cosign.pub exists but the COSIGN_PRIVATE_KEY secret doesn't"; exit 1; }
-          printf '%s' "$GITHUB_TOKEN" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
-          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"
-          cosign verify --key distro/signing/cosign.pub "$IMAGE@$DIGEST" >/dev/null
-          echo "PASS  signed and verified $IMAGE@$DIGEST"
-
-      - name: Build the live USB image
-        run: |
-          # The installer installs :latest, so the installed system follows that tag and keeps updating.
-          sudo TMPDIR="$WORK/tmp" podman build --build-arg IMAGE_REF="$IMAGE:latest" \
+          sudo TMPDIR="$WORK/tmp" podman build --build-arg IMAGE_REF="$IMAGE@$DIGEST" \
             -t localhost/omnilaunch-os-live:latest -f distro/Containerfile.live .
           sudo podman image prune -f >/dev/null
-          df -h "$WORK"
 
-      - name: Make the .iso (titanoboa)
-        run: |
-          # Titanoboa pinned to a reviewed commit; bump TITANOBOA_COMMIT deliberately.
-          git init -q "$RUNNER_TEMP/titanoboa"
-          git -C "$RUNNER_TEMP/titanoboa" fetch -q --depth 1 https://github.com/ublue-os/titanoboa "$TITANOBOA_COMMIT"
-          git -C "$RUNNER_TEMP/titanoboa" checkout -q FETCH_HEAD
-          # titanoboa's main.sh. Keep files' real owners (titanoboa makes everything root's, which is wrong for a few files).
-          sed -i 's/ -all-root//' "$RUNNER_TEMP/titanoboa/build_iso.sh"
-          grep -q -- '-all-root' "$RUNNER_TEMP/titanoboa/build_iso.sh" && { echo "couldn't patch titanoboa"; exit 1; }
-          sudo podman run --rm -i --cap-add sys_admin --security-opt label=disable \
-            -v "$RUNNER_TEMP/titanoboa/build_iso.sh:/src/build_iso.sh:ro" \
-            --mount type=image,source=localhost/omnilaunch-os-live:latest,dst=/rootfs \
-            -v "$WORK/iso:/output" \
-            quay.io/fedora/fedora:latest /src/build_iso.sh
-          name="OmniLaunch-OS-${{ matrix.arch }}.iso"
-          sudo mv "$WORK/iso/OmniLaunch-OS.iso" "$WORK/iso/$name"
-          sudo chown -R "$(id -u):$(id -g)" "$WORK/iso"
-          (cd "$WORK/iso" && sha256sum "$name" | tee "$name.sha256")
-          ls -lh "$WORK/iso"
-          echo "ISO=$WORK/iso/$name" >> "$GITHUB_ENV"
+      - name: Make the ISO with the pinned builder
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash distro/ci/make-iso.sh "$WORK" "$ARCH"
 
-      - name: Check the installer installs OmniLaunch OS from the registry
+      - name: Check immutable installer and boot files
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           sudo apt-get install -yq squashfs-tools xorriso >/dev/null
-          sudo xorriso -osirrox on -indev "$ISO" -extract /LiveOS/squashfs.img "$WORK/squashfs.img" 2>&1 | tail -1
-          sudo unsquashfs -cat "$WORK/squashfs.img" usr/share/anaconda/interactive-defaults.ks | tee ks.txt | tail -3
-          grep -qF "ostreecontainer --url=$IMAGE:latest" ks.txt
-          sudo rm -f "$WORK/squashfs.img"
-          size=$(stat -c %s "$ISO"); echo "ISO size: $((size / 1024 / 1024)) MB"
+          xorriso -osirrox on -indev "$ISO" -extract /LiveOS/squashfs.img "$WORK/squashfs.img"
+          unsquashfs -cat "$WORK/squashfs.img" usr/share/anaconda/interactive-defaults.ks > "$RUNNER_TEMP/installer.ks"
+          grep -qF "ostreecontainer --url=$IMAGE@$DIGEST " "$RUNNER_TEMP/installer.ks"
+          grep -qF '%pre --interpreter=/usr/bin/bash --erroronfail' "$RUNNER_TEMP/installer.ks"
+          grep -qF "/usr/libexec/omnilaunch-os-verify-image '$IMAGE@$DIGEST'" "$RUNNER_TEMP/installer.ks"
+          rm -f "$WORK/squashfs.img"
+          xorriso -indev "$ISO" -ls /LiveOS /images/pxeboot /EFI/BOOT 2>&1 | tee "$RUNNER_TEMP/iso-files.txt"
+          grep -q squashfs.img "$RUNNER_TEMP/iso-files.txt"
+          grep -q vmlinuz "$RUNNER_TEMP/iso-files.txt"
+          grep -q initrd.img "$RUNNER_TEMP/iso-files.txt"
 
-      - name: Check the .iso has its boot files and live system
+      - name: Boot the actual ISO through UEFI and check the running guest
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        timeout-minutes: 45
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          sudo apt-get install -yq xorriso >/dev/null
-          xorriso -indev "$ISO" -ls /LiveOS /images/pxeboot /EFI/BOOT 2>&1 | tee files.txt
-          grep -q squashfs.img files.txt && grep -q vmlinuz files.txt && grep -q initrd.img files.txt
+          case "$ARCH" in
+            x86_64) sudo apt-get install -yq qemu-system-x86 ovmf ;;
+            aarch64) sudo apt-get install -yq qemu-system-arm qemu-efi-aarch64 ;;
+          esac
+          if [[ -e /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          bash distro/ci/boot-iso.sh "$ISO" "$ARCH" "$RUNNER_TEMP/boot-logs"
 
-      - name: Boot the .iso in a virtual machine
-        if: matrix.arch == 'x86_64'
-        timeout-minutes: 20
-        run: |
-          if [ ! -e /dev/kvm ]; then echo "No KVM on this runner; skipping the boot test"; exit 0; fi
-          sudo chmod 666 /dev/kvm
-          sudo apt-get install -yq qemu-system-x86 >/dev/null
-          mkdir -p boot
-          xorriso -osirrox on -indev "$ISO" -extract /images/pxeboot/vmlinuz boot/vmlinuz \
-                  -extract /images/pxeboot/initrd.img boot/initrd.img >/dev/null 2>&1
-          chmod 644 boot/*
-          # The same kernel, initramfs and live system as the USB, with a serial console to watch.
-          timeout 900 qemu-system-x86_64 -enable-kvm -m 6144 -smp 4 -nographic -no-reboot \
-            -cdrom "$ISO" -kernel boot/vmlinuz -initrd boot/initrd.img \
-            -append "root=live:CDLABEL=OmniLaunch-OS rd.live.image enforcing=0 console=ttyS0 systemd.unit=multi-user.target" \
-            > boot.log 2>&1 &
-          for i in $(seq 1 170); do
-            if grep -qE "login:|Reached target.*Multi-User" boot.log; then ok=1; break; fi
-            if grep -qE "Kernel panic|dracut-emergency|Entering emergency mode" boot.log; then break; fi
-            sleep 5
-          done
-          kill %1 2>/dev/null || true
-          grep -E "OmniLaunch OS|Reached target|login:|panic|emergency" boot.log | tail -15
-          [ "${ok:-}" = 1 ] || { echo "The live system didn't finish booting"; tail -60 boot.log; exit 1; }
-          echo "PASS  the live USB boots to OmniLaunch OS"
+      - name: Upload boot diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: boot-logs-${{ matrix.arch }}
+          path: ${{ runner.temp }}/boot-logs
+          if-no-files-found: ignore
+          retention-days: 30
 
-      - name: Boot the ARM .iso in a virtual machine (as UTM does)
-        if: matrix.arch == 'aarch64'
-        timeout-minutes: 40
-        run: |
-          sudo apt-get install -yq qemu-system-arm qemu-efi-aarch64 >/dev/null
-          firmware=$(ls /usr/share/qemu-efi-aarch64/QEMU_EFI.fd /usr/share/AAVMF/AAVMF_CODE.fd 2>/dev/null | head -1)
-          [ -n "$firmware" ] || { echo "no ARM UEFI firmware"; exit 1; }
-          # UEFI-bootable, like UTM needs:
-          xorriso -indev "$ISO" -ls /EFI/BOOT 2>/dev/null | grep -qi 'BOOTAA64.EFI' || { echo "no BOOTAA64.EFI on the ISO"; exit 1; }
-          mkdir -p boot
-          xorriso -osirrox on -indev "$ISO" -extract /images/pxeboot/vmlinuz boot/vmlinuz \
-                  -extract /images/pxeboot/initrd.img boot/initrd.img >/dev/null 2>&1
-          chmod 644 boot/*
-          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; accel="-enable-kvm -cpu host"; limit=170
-          else echo "No KVM: emulating the CPU (slower)"; accel="-accel tcg,thread=multi -cpu max"; limit=420; fi
-          # UEFI firmware, then the ISO's own kernel, start-up image and live system, with a serial console.
-          timeout 2100 qemu-system-aarch64 -M virt $accel -m 4096 -smp 4 -nographic -no-reboot \
-            -bios "$firmware" \
-            -device virtio-scsi-pci -drive file="$ISO",if=none,id=cd,media=cdrom,readonly=on -device scsi-cd,drive=cd \
-            -kernel boot/vmlinuz -initrd boot/initrd.img \
-            -append "root=live:CDLABEL=OmniLaunch-OS rd.live.image enforcing=0 console=ttyAMA0 systemd.unit=multi-user.target" \
-            > boot.log 2>&1 &
-          # Booted = the live system is up and services are running. With KVM, wait for the login prompt;
-          # emulated, a real machine's few seconds take ~35 minutes, so the live system starting its
-          # services and enabling user logins is the proof.
-          if [ -e /dev/kvm ]; then booted="login:|Reached target.*Multi-User"
-          else booted="login:|Reached target.*Multi-User|Finished.*systemd-user-sessions.service"; fi
-          for i in $(seq 1 $limit); do
-            if grep -qE "$booted" boot.log; then ok=1; break; fi
-            if grep -qE "Kernel panic|dracut-emergency|Entering emergency mode" boot.log; then break; fi
-            sleep 5
-          done
-          kill %1 2>/dev/null || true
-          grep -E "OmniLaunch OS|Reached target|user-sessions|login:|panic|emergency" boot.log | tail -15
-          [ "${ok:-}" = 1 ] || { echo "The ARM live system didn't finish booting"; tail -60 boot.log; exit 1; }
-          echo "PASS  the ARM live USB boots to OmniLaunch OS"
+      - name: Sign the ISO checksum
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: cosign sign-blob --yes --bundle "$ISO.sha256.sigstore.json" "$ISO.sha256"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+      - name: Upload verified installer
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: OmniLaunch-OS-${{ matrix.arch }}
           path: |
             ${{ env.ISO }}
             ${{ env.ISO }}.sha256
-          retention-days: 1
+            ${{ env.ISO }}.sha256.sigstore.json
+          if-no-files-found: error
+          retention-days: 14
           compression-level: 0
 
+      - name: Hand off tested immutable candidate metadata
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: release-metadata-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-metadata/${{ matrix.arch }}.json
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
-    name: One image name for both PC and ARM
+    name: Promote only tested and signed images
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - name: Combine the PC and ARM images under :latest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: release-metadata-*
+          path: release-metadata
+          merge-multiple: true
+      - name: Install publishing tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq skopeo
+          sudo bash distro/build/install-cosign.sh
+      - name: Validate, sign and promote the complete release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          day=$(date -u +%Y%m%d)
-          docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:$day" \
-            "$IMAGE:latest-x86_64" "$IMAGE:latest-aarch64"
-          docker buildx imagetools inspect "$IMAGE:latest"
-          echo "LIST_DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')" >> "$GITHUB_ENV"
-          # Anonymous access is what installs and updates use; it works once the package is public.
-          docker logout ghcr.io
-          if docker manifest inspect "$IMAGE:latest" >/dev/null 2>&1; then
-            echo "PASS  $IMAGE:latest is public: installs and updates will work"
-          else
-            echo "::warning::$IMAGE is private. Make it public so installs and updates work: GitHub → your profile → Packages → omnilaunch-os → Package settings → Change visibility → Public"
-          fi
-
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
-        if: hashFiles('distro/signing/cosign.pub') != ''
-
-      - name: Sign the combined image
-        if: hashFiles('distro/signing/cosign.pub') != ''
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          [ -n "$COSIGN_PRIVATE_KEY" ] || { echo "::error::COSIGN_PRIVATE_KEY secret missing"; exit 1; }
-          printf '%s' "$GITHUB_TOKEN" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
-          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$IMAGE@$LIST_DIGEST"
-          cosign verify --key distro/signing/cosign.pub "$IMAGE@$LIST_DIGEST" >/dev/null
-          echo "PASS  signed and verified $IMAGE@$LIST_DIGEST"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          refs=$(python3 distro/ci/release-metadata.py release-metadata --revision "$GITHUB_SHA" \
+            --repository "$IMAGE" --run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          mapfile -t images <<< "$refs"
+          identity=$(python3 -c 'import json; print(json.load(open("distro/signing/trust.json"))["certificateIdentity"])')
+          issuer=$(python3 -c 'import json; print(json.load(open("distro/signing/trust.json"))["certificateOidcIssuer"])')
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in "${images[@]}"; do
+            cosign verify --annotations org.omnilaunch.release=candidate --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+          done
+          candidate="$IMAGE:release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx imagetools create -t "$candidate" "${images[@]}"
+          digest=$(skopeo inspect --raw "docker://$candidate" | sha256sum | cut -d' ' -f1)
+          index="$IMAGE@sha256:$digest"
+          # Only this job can authorize an installed update, after the entire matrix passed.
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Main advanced; the newer run must publish instead'; exit 1; }
+          for image in "${images[@]}" "$index"; do
+            cosign sign --yes --annotations org.omnilaunch.release=production "$image"
+            cosign verify --annotations org.omnilaunch.release=production --certificate-identity "$identity" \
+              --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+          done
+          # All installs/updates are anonymous. Fail before promotion if the registry is private.
+          authdir=$(mktemp -d)
+          trap 'rm -rf "$authdir"; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '{"auths":{}}\n' > "$authdir/auth.json"
+          for image in "${images[@]}" "$index"; do
+            skopeo inspect --authfile "$authdir/auth.json" --raw "docker://$image" >/dev/null
+          done
+          # Do not promote an older commit if main advanced during this long build.
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Main advanced; the newer run must publish instead'; exit 1; }
+          # Preserve the signed manifest bytes; never copy from a mutable source tag.
+          skopeo copy --preserve-digests "docker://${images[0]}" "docker://$IMAGE:latest-x86_64"
+          skopeo copy --preserve-digests "docker://${images[1]}" "docker://$IMAGE:latest-aarch64"
+          skopeo copy --all --preserve-digests "docker://$index" "docker://$IMAGE:latest"
+          echo "Promoted $index from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

@@ -1,3 +1,14 @@
 __pycache__/
 *.pyc
 .venv/
+*.egg-info/
+/build/
+/dist/
+# Local release credentials must never enter the repository.
+omnilaunch-secure-boot/
+MOK.priv
+MOK.der
+MOK_KEY.base64
+MOK_CERT.base64
+cosign.key
+distro/signing/*.key

@@ -99,17 +99,18 @@ class AndroidTests(TmpCase):
             lp = runners.plan(detect(apk))
         self.assertEqual(lp.runner, "android (emulator)")
         self.assertEqual(lp.pre[0][0], android.start_emulator_and_wait)
-        self.assertEqual(lp.pre[1][0][1:], ["install", "-r", apk])
-        self.assertEqual(lp.argv[1:5], ["shell", "monkey", "-p", "com.example.hello"])
+        self.assertEqual(lp.pre[1][0][1:], ["-s", android.EMULATOR_SERIAL, "install", "-r", apk])
+        self.assertEqual(lp.argv[1:7], ["-s", android.EMULATOR_SERIAL, "shell", "monkey", "-p", "com.example.hello"])
         self.assertIn("ANDROID_AVD_HOME", lp.env)
         self.assertTrue(any("ARM-only" in n for n in lp.notes))
 
     def test_waydroid_preferred_on_linux(self):
         self.with_tools("waydroid")
-        lp = runners.plan(detect(make_apk(os.path.join(self.d, "a.apk"))))
+        with mock.patch.object(android, "waydroid_ready", return_value=True):
+            lp = runners.plan(detect(make_apk(os.path.join(self.d, "a.apk"))))
+            self.assertNotIn("android", provision.components())
         self.assertEqual(lp.argv[1:], ["app", "launch", "com.example.hello"])
         self.assertEqual(lp.pre[1][0][1:3], ["app", "install"])
-        self.assertNotIn("android", provision.components())
 
     def test_pick_emulator_and_system_image_from_google_index(self):
         self.host("macos", "arm64")

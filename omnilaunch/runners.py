@@ -58,13 +58,41 @@ ARCHIVE_HINTS = {
 
 def data_dir() -> str:
     if os.environ.get("OMNILAUNCH_HOME"):
-        return os.path.expanduser(os.environ["OMNILAUNCH_HOME"])
+        return os.path.abspath(os.path.expanduser(os.environ["OMNILAUNCH_HOME"]))
     if HOST_OS == "macos":
         return os.path.expanduser("~/Library/Application Support/OmniLaunch")
     if HOST_OS == "windows":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
         return os.path.join(base, "OmniLaunch")
-    return os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "omnilaunch")
+    return os.path.abspath(os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
+                                       "omnilaunch"))
+
+
+def environment_path(name: str, *, must_exist: bool = False) -> str:
+    """Resolve a runner/app name without accepting traversal or redirected environment folders.
+
+    Wine deliberately creates links *inside* a prefix (for example its Z: drive). Those are not
+    environment roots and remain supported. A root pointing at another app or host directory is not.
+    """
+    parts = name.replace("\\", "/").split("/")
+    reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                *(f"LPT{i}" for i in range(1, 10))}
+    if (len(parts) != 2 or parts[0] not in ("wine", "proton", "box64", "darling")
+            or parts[1] in ("", ".", "..") or parts[1] != parts[1].rstrip(" .")
+            or parts[1].split(".", 1)[0].upper() in reserved
+            or any(ord(c) < 32 or c in ':\x7f' for c in name)):
+        raise ValueError(f"Invalid environment name: {name!r}. Use runner/app from 'omnilaunch envs list'.")
+    root = os.path.join(data_dir(), "prefixes")
+    path = root
+    for part in ("", *parts):
+        path = os.path.join(path, part) if part else path
+        if os.path.islink(path):
+            raise ValueError(f"Environment folders must not be symbolic links: {name!r}")
+    if os.path.dirname(os.path.dirname(os.path.realpath(path))) != os.path.realpath(root):
+        raise ValueError(f"Environment is outside OmniLaunch's prefixes: {name!r}")
+    if must_exist and not os.path.isdir(path):
+        raise ValueError(f"No environment named {name!r}. See: omnilaunch envs list")
+    return path
 
 
 def ensure_private_data_dir() -> str:
@@ -76,8 +104,8 @@ def ensure_private_data_dir() -> str:
         try:
             if os.stat(path).st_mode & 0o077:
                 os.chmod(path, 0o700)
-        except OSError:
-            pass
+        except OSError as exc:
+            raise OSError(f"Cannot secure OmniLaunch's data directory {path}: {exc}") from exc
     return path
 
 
@@ -135,6 +163,19 @@ def find_umu() -> str | None:
 
 def find_container_engine() -> str | None:
     return which("docker", "podman")
+
+
+def _container_privileges(engine: str) -> list[str]:
+    """App containers need neither Linux capabilities nor privilege escalation."""
+    args = ["--cap-drop=ALL", "--security-opt=no-new-privileges"]
+    if hasattr(os, "getuid") and HOST_OS != "windows":
+        uid, gid = os.getuid(), os.getgid()
+        args += ["--user", f"{uid}:{gid}"]
+        if os.path.basename(engine).startswith("podman"):
+            # Without keep-id a nonzero container UID maps to a subordinate host UID, which cannot
+            # write the caller's Wine prefix. Explicit IDs also work with Podman's macOS VM.
+            args.append(f"--userns=keep-id:uid={uid},gid={gid}")
+    return args
 
 
 def find_wsl() -> str | None:
@@ -311,6 +352,7 @@ def app_id(info: AppInfo) -> str:
     """Stable per-app id, so each app gets its own isolated environment."""
     base = os.path.splitext(os.path.basename(info.path.rstrip("/\\")))[0] or "app"
     base = "".join(c if c.isalnum() or c in "-_." else "_" for c in base)
+    base = base.encode("utf-8")[:120].decode("utf-8", "ignore")
     digest = hashlib.sha1(info.path.encode()).hexdigest()[:8]
     return f"{base}-{digest}"
 
@@ -389,10 +431,14 @@ def plan(info: AppInfo, args: list[str] | None = None, runner: str | None = None
     if not env_name and info.platform == Platform.WINDOWS:
         env_name = enclosing_env(info.path)
     if env_name:
-        env_name = env_name.replace("\\", "/").strip("/")
-        env_root = os.path.join(data_dir(), "prefixes", *env_name.split("/"))
-        if not os.path.isdir(env_root):
-            raise UnsupportedApp(f"There's no environment called '{env_name}'.", "See: omnilaunch envs list")
+        try:
+            environment_path(env_name, must_exist=True)
+        except ValueError as exc:
+            raise UnsupportedApp(str(exc)) from exc
+        env_name = env_name.replace("\\", "/")
+        if runner and runner != env_name.split("/", 1)[0]:
+            raise UnsupportedApp("The selected runner does not match this environment.",
+                                 "Use a separate environment for each compatibility layer.")
         runner = runner or env_name.split("/", 1)[0]
     if info.platform == Platform.ARCHIVE and info.kind in ("DMG", "PKG"):
         return _mac_package(info)
@@ -446,7 +492,10 @@ def _script(info: AppInfo, args: list[str]) -> LaunchPlan:
     if os.access(info.executable, os.X_OK):
         return LaunchPlan("native", [info.executable, *args])
     # Not executable: call the interpreter from the shebang directly.
-    interp = shlex.split(info.interpreter) if info.interpreter else []
+    try:
+        interp = shlex.split(info.interpreter) if info.interpreter else []
+    except ValueError as exc:
+        raise UnsupportedApp(f"Invalid script interpreter: {exc}") from exc
     if not interp:
         raise UnsupportedApp("Script has an empty #! line.")
     return LaunchPlan("native (via interpreter)", [*interp, info.executable, *args])
@@ -455,6 +504,8 @@ def _script(info: AppInfo, args: list[str]) -> LaunchPlan:
 # ---------------------------------------------------------------- Linux host
 
 def _linux_native(info: AppInfo, args: list[str]) -> LaunchPlan:
+    if info.platform == Platform.WINDOWS:
+        raise UnsupportedApp("Windows apps need Wine, Proton or a Windows virtual machine on Linux.")
     if info.platform == Platform.MACOS:
         raise UnsupportedApp("Mac apps can't run natively on Linux.", "Use --runner darling.")
     if info.arch == "unknown" or info.arch in NATIVE_COMPAT.get(HOST_ARCH, {HOST_ARCH}):
@@ -486,7 +537,7 @@ def _darling(info: AppInfo, args: list[str]) -> LaunchPlan:
             "Darling can only run Intel (x86_64) Mac apps. Look for an Intel or Universal build.")
     if HOST_ARCH != "x86_64":
         raise UnsupportedApp("Darling only works on x86_64 Linux machines.")
-    root = os.path.join(data_dir(), "prefixes", "darling", "default")
+    root = environment_path("darling/default")
     notes = ["Darling is experimental: GUI apps are unlikely to work."]
     if info.path.endswith(".app"):
         notes.append("Graphical .app bundle detected: launching anyway, but expect failure.")
@@ -541,18 +592,19 @@ def _container(info: AppInfo, args: list[str]) -> LaunchPlan:
     guest_exe = "/work/" + os.path.basename(info.executable) if HOST_OS == "windows" else info.executable
     image = os.environ.get("OMNILAUNCH_LINUX_IMAGE", DEFAULT_LINUX_IMAGE)
     argv = [engine, "run", "--rm", "-i"]
+    argv += _container_privileges(engine)
     if sys.stdin.isatty() and sys.stdout.isatty():
         argv.append("-t")
     arch = info.arch if info.arch in CONTAINER_PLATFORMS else HOST_ARCH
     argv += ["--platform", CONTAINER_PLATFORMS.get(arch, "linux/amd64"),
-             "-v", f"{folder}:{guest_folder}", "-w", guest_folder]
+             "-v", f"{folder}:{guest_folder}", "-w", guest_folder, "-e", f"HOME={guest_folder}"]
     if info.kind == "AppImage":
         argv += ["-e", "APPIMAGE_EXTRACT_AND_RUN=1"]
     pre = []
     if info.gui:
         gui_argv, image, pre = _container_display(engine)
         argv += gui_argv
-    notes = [f"Running in a {image} container ({os.path.basename(engine)}); the app sees only its own folder."]
+    notes = [f"Running in a {image} container ({os.path.basename(engine)}); shared app folder: {folder}."]
     if info.gui:
         notes.append("Graphical app: its windows are shown on this computer's screen.")
     if HOST_OS != "linux" and info.arch not in ("unknown", HOST_ARCH) and info.arch in CONTAINER_PLATFORMS:
@@ -615,30 +667,43 @@ def _mac_package(info: AppInfo) -> LaunchPlan:
         r = subprocess.run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
                             "-mountpoint", mount, info.path], input=b"Y\n", capture_output=True)
         if r.returncode != 0:
+            os.rmdir(mount)
             return False
         try:
             items = sorted(os.listdir(mount))
-            apps = [i for i in items if i.endswith(".app")]
-            pkgs = [i for i in items if i.endswith((".pkg", ".mpkg"))]
+            apps = [i for i in items if i.endswith(".app") and os.path.isdir(os.path.join(mount, i))
+                    and not os.path.islink(os.path.join(mount, i))]
+            pkgs = [i for i in items if i.endswith((".pkg", ".mpkg"))
+                    and not os.path.islink(os.path.join(mount, i))]
             if apps:
+                from .archives import replace_tree
+                from .storage import file_lock
                 dest_dir = "/Applications" if os.access("/Applications", os.W_OK) else os.path.expanduser("~/Applications")
                 os.makedirs(dest_dir, exist_ok=True)
                 dest = os.path.join(dest_dir, apps[0])
-                if os.path.exists(dest):
-                    shutil.rmtree(dest)
-                subprocess.run(["/usr/bin/ditto", os.path.join(mount, apps[0]), dest], check=True)
+                lock = hashlib.sha256(dest.encode()).hexdigest()
+                with file_lock(os.path.join(data_dir(), "locks", f"install-{lock}.lock")), \
+                        tempfile.TemporaryDirectory(prefix=".omnilaunch-", dir=dest_dir) as temporary:
+                    staged = os.path.join(temporary, apps[0])
+                    subprocess.run(["/usr/bin/ditto", os.path.join(mount, apps[0]), staged], check=True)
+                    if not os.path.isfile(os.path.join(staged, "Contents", "Info.plist")):
+                        return False
+                    replace_tree(staged, dest)
                 lp.argv = ["/usr/bin/open", dest]
                 lp.notes.append(f"Installed {apps[0]} into {dest_dir}.")
                 return True
             if pkgs:
-                import tempfile as _t
-                copy = os.path.join(_t.mkdtemp(prefix="omnilaunch-pkg-"), pkgs[0])
-                subprocess.run(["/usr/bin/ditto", os.path.join(mount, pkgs[0]), copy], check=True)
-                lp.argv = ["/usr/bin/open", "-W", copy]
-                return True
+                with tempfile.TemporaryDirectory(prefix="omnilaunch-pkg-") as temporary:
+                    copy = os.path.join(temporary, pkgs[0])
+                    subprocess.run(["/usr/bin/ditto", os.path.join(mount, pkgs[0]), copy], check=True)
+                    return subprocess.run(["/usr/bin/open", "-W", copy], check=False).returncode == 0
             return False
         finally:
             subprocess.run(["/usr/bin/hdiutil", "detach", mount, "-quiet"], check=False)
+            try:
+                os.rmdir(mount)  # never recursively delete a mount if detaching failed
+            except OSError:
+                pass
 
     lp.pre = [(install_from_dmg, True)]
     return lp
@@ -708,7 +773,10 @@ def _windows(info: AppInfo, args: list[str], runner: str, verbose: bool,
     if "DLL" in info.kind:
         raise UnsupportedApp(f"{os.path.basename(info.path)} is a Windows library (DLL), not an app.",
                              "Run the .exe that uses it instead.")
-    root = os.path.join(data_dir(), "prefixes", *(env_name.split("/") if env_name else (runner, app_id(info))))
+    try:
+        root = environment_path(env_name or f"{runner}/{app_id(info)}")
+    except ValueError as exc:
+        raise UnsupportedApp(str(exc)) from exc
     notes = [f"Isolated Windows environment: {root}"]
     if not os.path.isdir(os.path.join(root, "drive_c")) and not os.path.isdir(os.path.join(root, "pfx")):
         notes.append("First launch: setting up the Windows environment can take a minute.")
@@ -914,8 +982,10 @@ def _box64(info: AppInfo, args: list, verbose: bool, env_name: str | None) -> La
     if not engine or not box64_image_ready():
         raise UnsupportedApp("Running Windows apps without Rosetta needs OmniLaunch's Box64 + Wine "
                              "environment, which isn't set up yet.", "Run: omnilaunch setup box64", needs="box64")
-    root = os.path.join(data_dir(), "prefixes", *(env_name.split("/") if env_name else ("box64", app_id(info))))
-    os.makedirs(root, exist_ok=True)
+    try:
+        root = environment_path(env_name or f"box64/{app_id(info)}")
+    except ValueError as exc:
+        raise UnsupportedApp(str(exc)) from exc
     home = os.path.expanduser("~")
     mounts = [home]
     for path in (os.path.dirname(info.executable), root):
@@ -924,8 +994,7 @@ def _box64(info: AppInfo, args: list, verbose: bool, env_name: str | None) -> La
     argv = [engine, "run", "--rm", "-i", "--platform", "linux/arm64"]
     if sys.stdin.isatty() and sys.stdout.isatty():
         argv.append("-t")
-    if hasattr(os, "getuid"):
-        argv += ["--user", f"{os.getuid()}:{os.getgid()}"]   # Wine insists the prefix belongs to its user
+    argv += _container_privileges(engine)
     for m in mounts:
         argv += ["-v", f"{m}:{m}"]
     argv += ["-e", f"HOME={home}", "-e", f"WINEPREFIX={root}", "-e", "WINEDLLOVERRIDES=winemenubuilder.exe=d",

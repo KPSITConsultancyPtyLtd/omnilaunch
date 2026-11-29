@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import time
 from dataclasses import dataclass
 
-from .runners import data_dir
+from .runners import data_dir, environment_path
+from .storage import atomic_write
 
 META = "omnilaunch.json"
 
@@ -23,15 +25,16 @@ class Env:
 
 
 def record_launch(prefix: str, app_path: str) -> None:
+    name = os.path.relpath(prefix, os.path.join(data_dir(), "prefixes")).replace(os.sep, "/")
+    prefix = environment_path(name)
     os.makedirs(prefix, exist_ok=True)
     try:
-        with open(os.path.join(prefix, META), "w") as f:
-            json.dump({"app": app_path, "last_used": time.time()}, f)
+        atomic_write(os.path.join(prefix, META), json.dumps({"app": app_path, "last_used": time.time()}))
     except OSError:
         pass  # bookkeeping only; never block a launch
 
 
-def list_envs() -> list[Env]:
+def list_envs(*, include_size: bool = True) -> list[Env]:
     root = os.path.join(data_dir(), "prefixes")
     out: list[Env] = []
     if not os.path.isdir(root):
@@ -41,26 +44,29 @@ def list_envs() -> list[Env]:
         if not os.path.isdir(rdir):
             continue
         for name in sorted(os.listdir(rdir)):
-            path = os.path.join(rdir, name)
-            if not os.path.isdir(path):
+            try:
+                path = environment_path(f"{runner}/{name}", must_exist=True)
+            except ValueError:
                 continue
             meta = {}
             try:
-                with open(os.path.join(path, META)) as f:
-                    meta = json.load(f)
+                with open(os.path.join(path, META), encoding="utf-8") as f:
+                    meta = json.loads(f.read(65536))
             except (OSError, ValueError):
                 pass
-            out.append(Env(f"{runner}/{name}", path, meta.get("app", "?"),
-                           meta.get("last_used", 0), _du(path)))
+            if not isinstance(meta, dict):
+                meta = {}
+            app = meta.get("app", "?")
+            used = meta.get("last_used", 0)
+            if not isinstance(used, (float, int)) or not math.isfinite(used):
+                used = 0
+            out.append(Env(f"{runner}/{name}", path, app if isinstance(app, str) else "?",
+                           used, _du(path) if include_size else 0))
     return out
 
 
 def remove_env(name: str) -> str:
-    root = os.path.realpath(os.path.join(data_dir(), "prefixes"))
-    path = os.path.realpath(os.path.join(root, name))
-    # Only ever delete a direct runner/app folder inside our own data directory.
-    if os.path.dirname(os.path.dirname(path)) != root or not os.path.isdir(path):
-        raise ValueError(f"No environment named '{name}'. See: omnilaunch envs list")
+    path = environment_path(name, must_exist=True)
     shutil.rmtree(path)
     # Apps installed in it can't run any more: take their launchers and Desktop shortcuts away too.
     from . import shortcuts

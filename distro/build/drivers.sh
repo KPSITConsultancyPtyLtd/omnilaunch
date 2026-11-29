@@ -3,7 +3,6 @@
 # video decoding, and the kernel settings NVIDIA needs. Runs during the image build only.
 set -euo pipefail
 ARCH=$(uname -m)
-fedora=$(rpm -E %fedora)
 log() { printf '\n==> %s\n' "$*"; }
 
 log "Enabling RPM Fusion (full video codecs, NVIDIA), signatures checked"
@@ -53,21 +52,42 @@ if [[ $ARCH == x86_64 ]]; then
     rpm -q akmod-nvidia >/dev/null 2>&1 && rpm -e --nodeps akmod-nvidia
     rpm -q akmods >/dev/null 2>&1 && rpm -e --nodeps akmods
     systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service 2>/dev/null || true
+    for service in nvidia-suspend nvidia-resume nvidia-hibernate; do
+        mkdir -p "/usr/lib/systemd/system/$service.service.d"
+        printf '%s\n' '[Unit]' 'ConditionPathExists=/proc/driver/nvidia/suspend' \
+            > "/usr/lib/systemd/system/$service.service.d/10-omnilaunch.conf"
+    done
 
-    # Use NVIDIA's driver instead of nouveau. If nouveau stays enabled it claims the card first (it's in
-    # the start-up image) and NVIDIA's driver can't load, so RTX cards lose acceleration. The cost:
-    # NVIDIA cards older than RTX 20 / GTX 16 (not supported by this driver), and any NVIDIA card while
-    # Secure Boot blocks the unsigned driver, run on basic graphics. distro/README.md explains both.
+    # Give NVIDIA the first chance to bind. Before the display manager starts, an explicit fallback
+    # loads Nouveau for any NVIDIA display device still unbound (old GPUs, or a key not enrolled).
     mkdir -p /usr/lib/bootc/kargs.d
     cat > /usr/lib/bootc/kargs.d/00-nvidia.toml <<'EOF'
-kargs = ["rd.driver.blacklist=nouveau", "modprobe.blacklist=nouveau", "nvidia-drm.modeset=1", "nvidia-drm.fbdev=1"]
+kargs = ["rd.driver.blacklist=nouveau,nova_core", "modprobe.blacklist=nouveau,nova_core", "nvidia-drm.modeset=1", "nvidia-drm.fbdev=1"]
 match-architectures = ["x86_64"]
 EOF
     cat > /usr/lib/modprobe.d/omnilaunch-nvidia.conf <<'EOF'
 blacklist nouveau
-options nouveau modeset=0
 options nvidia NVreg_PreserveVideoMemoryAllocations=1
 EOF
+    install -m 0755 "$(dirname "$(realpath "$0")")/omnilaunch-os-graphics" /usr/libexec/omnilaunch-os-graphics
+    cat > /usr/lib/systemd/system/omnilaunch-os-graphics.service <<'EOF'
+[Unit]
+Description=Choose NVIDIA graphics with a Nouveau fallback
+After=systemd-udev-trigger.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/omnilaunch-os-graphics
+RemainAfterExit=yes
+TimeoutStartSec=45
+
+[Install]
+WantedBy=graphical.target
+EOF
+    systemctl enable omnilaunch-os-graphics.service
+    # Our fallback also handles multiple GPUs and doesn't depend on RPM Fusion's precise kargs.
+    systemctl disable nvidia-fallback.service 2>/dev/null || true
 
     if [[ -s /tmp/nvidia/secure-boot.der ]]; then
         install -D -m 0644 /tmp/nvidia/secure-boot.der /usr/share/omnilaunch-os/secure-boot.der

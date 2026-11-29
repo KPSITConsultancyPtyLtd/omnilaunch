@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,7 +72,9 @@ class ScriptTests(unittest.TestCase):
         live = _read(os.path.join(ROOT, "distro", "live", "build.sh"))
         self.assertIn("ostreecontainer --url=${IMAGE_REF} --no-signature-verification", live)
         wf = _read(os.path.join(ROOT, ".github", "workflows", "distro.yml"))
-        self.assertIn('--build-arg IMAGE_REF="$IMAGE:latest"', wf)
+        self.assertIn('--build-arg IMAGE_REF="$IMAGE@$DIGEST"', wf)
+        self.assertIn("%pre --interpreter=/usr/bin/bash --erroronfail", live)
+        self.assertIn("/usr/libexec/omnilaunch-os-verify-image '${IMAGE_REF}'", live)
         self.assertIn("docker buildx imagetools create", wf)
         iso = _read(os.path.join(ROOT, "distro", "live", "iso.yaml"))
         self.assertIn("root=live:CDLABEL=@LABEL@", iso)
@@ -82,6 +85,7 @@ class ScriptTests(unittest.TestCase):
         root = tempfile.mkdtemp()
         os.makedirs(os.path.join(root, "usr/share/applications"))
         open(os.path.join(root, "usr/share/applications/firefox.desktop"), "w").close()
+        open(os.path.join(root, "usr/share/applications/org.kde.okular.desktop"), "w").close()
         os.makedirs(os.path.join(root, "etc/xdg"))
         with open(os.path.join(root, "etc/xdg/mimeapps.list"), "w") as f:
             f.write("[Default Applications]\ntext/x-python=org.kde.kate.desktop\napplication/pdf=evince.desktop\n")
@@ -114,6 +118,8 @@ class ScriptTests(unittest.TestCase):
                     self.assertTrue(owner in flathub or app in base, f"{line}: {app} isn't installed")
 
     def _run_app_installer(self, apps_list, profile=None, installed=""):
+        if not shutil.which("flock"):
+            self.skipTest("first-start service uses Linux flock")
         d = tempfile.mkdtemp()
         apps = os.path.join(d, "apps.list")
         with open(apps, "w") as f:
@@ -148,8 +154,13 @@ class ScriptTests(unittest.TestCase):
     SECTIONS = ("# ---- Everyday\norg.a.Office\n# ---- Creative suite [optional]\norg.b.Paint\n"
                 "# ---- Games [optional]\norg.c.Game\n# ---- Looking after apps\norg.d.Seal\n")
 
-    def test_all_apps_by_default(self):
+    def test_essential_apps_by_default(self):
         r, calls = self._run_app_installer(self.SECTIONS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ["org.a.Office", "org.d.Seal"])
+
+    def test_full_profile_installs_optional_apps(self):
+        r, calls = self._run_app_installer(self.SECTIONS, profile="full")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(calls, ["org.a.Office", "org.b.Paint", "org.c.Game", "org.d.Seal"])
 
@@ -171,6 +182,8 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(any("Creative" in h for h in optional) and any("Games" in h for h in optional))
 
     def test_app_installer_respects_architectures_and_removals(self):
+        if not shutil.which("flock"):
+            self.skipTest("first-start service uses Linux flock")
         d = tempfile.mkdtemp()
         apps = os.path.join(d, "apps.list")
         with open(apps, "w") as f:
@@ -202,12 +215,29 @@ class ScriptTests(unittest.TestCase):
 class ProtonSetupTests(unittest.TestCase):
     def test_fedora_without_the_package_uses_umu_release_build(self):
         from omnilaunch import provision, runners
+        import hashlib
+        import io
+        import tarfile
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w") as archive:
+            member = tarfile.TarInfo("umu-run")
+            member.size, member.mode = 3, 0o755
+            archive.addfile(member, io.BytesIO(b"umu"))
+        content = payload.getvalue()
         inst = mock.Mock(dry_run=False)
         releases = [{"tag_name": "1.3", "assets": [
-            {"name": "umu-launcher-1.3-zipapp.tar", "browser_download_url": "https://x/umu-launcher-1.3-zipapp.tar"}]}]
+            {"name": "umu-launcher-1.3-zipapp.tar", "browser_download_url": "https://x/umu-launcher-1.3-zipapp.tar",
+             "digest": "sha256:" + hashlib.sha256(content).hexdigest()}]}]
+
+        def fetch_asset(url, dest=None):
+            if dest:
+                with open(dest, "wb") as f:
+                    f.write(content)
+                return b""
+            return json.dumps(releases)
         with mock.patch.object(runners, "which", side_effect=lambda *n: "/usr/bin/dnf" if "dnf" in n else None), \
                 mock.patch.object(provision.subprocess, "run", return_value=mock.Mock(returncode=1)), \
-                mock.patch.object(provision, "_fetch", side_effect=[json.dumps(releases), None]) as fetch, \
+                mock.patch.object(provision, "_fetch", side_effect=fetch_asset) as fetch, \
                 mock.patch.object(runners, "find_umu", return_value="/x/umu-run"), \
                 mock.patch.object(runners, "data_dir", return_value=tempfile.mkdtemp()):
             provision._install_proton(inst)
@@ -234,14 +264,18 @@ class SecurityConfigTests(unittest.TestCase):
             self.assertIn("\npermissions:", text, f"{os.path.basename(path)} has no token permissions")
             self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"), path)
 
-    def test_signing_is_enforced_once_a_key_exists(self):
+    def test_signing_is_enforced_for_every_release(self):
         wf = _read(os.path.join(ROOT, ".github", "workflows", "distro.yml"))
-        self.assertIn("hashFiles('distro/signing/cosign.pub')", wf)
-        self.assertIn("cosign verify --key distro/signing/cosign.pub", wf)
+        self.assertNotIn("hashFiles('distro/signing/cosign.pub')", wf)
+        self.assertIn('cosign sign --yes --annotations org.omnilaunch.release=candidate "$IMAGE@$DIGEST"', wf)
+        self.assertIn('cosign sign --yes --annotations org.omnilaunch.release=production "$image"', wf)
+        self.assertIn('cosign verify --annotations org.omnilaunch.release=production --certificate-identity "$identity"', wf)
         layer = _read(os.path.join(ROOT, "distro", "build", "install-layer.sh"))
-        self.assertIn('"type": "sigstoreSigned"', layer)
+        self.assertIn('omnilaunch-os-verify-image', layer)
         verify = _read(os.path.join(ROOT, "distro", "build", "omnilaunch-os-verify-updates"))
-        self.assertIn("--enforce-container-sigpolicy", verify)
+        self.assertLess(verify.index('verified=$(/usr/libexec/omnilaunch-os-verify-image)'),
+                        verify.index('bootc switch --retain "$verified"'))
+        self.assertNotIn('bootc switch --retain "$image"', verify)
 
     def test_firewall_does_not_open_every_high_port(self):
         layer = _read(os.path.join(ROOT, "distro", "build", "install-layer.sh"))
@@ -253,7 +287,7 @@ class SecurityConfigTests(unittest.TestCase):
 class CompatibilityStageTests(unittest.TestCase):
     def test_real_apps_run_before_anything_is_published(self):
         wf = _read(os.path.join(ROOT, ".github", "workflows", "distro.yml"))
-        self.assertLess(wf.index("bash /src/distro/build/compat-test.sh"), wf.index("Publish the OS image"))
+        self.assertLess(wf.index("bash /src/distro/build/compat-test.sh"), wf.index("Publish an immutable candidate"))
         test = _read(os.path.join(ROOT, "distro", "build", "compat-test.py"))
         for scenario in ("putty_window", "seven_zip_install_and_use", "appimage_runs", "android_app_routed"):
             self.assertIn(f"check(", test)
