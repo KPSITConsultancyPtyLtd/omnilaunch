@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -377,6 +378,22 @@ def select_rpms(output, provenance, compare):
     return selected
 
 
+def smoke_package(name, arguments):
+    if name == "toolbox":
+        # Fedora's Toolbx ELF uses /run/host in PT_INTERP and RUNPATH. Its
+        # tmpfiles rule creates that alias after boot, while image builds do
+        # not run systemd. Exercise the installed ELF through the native
+        # loader without changing its runtime interpreter or /run contents.
+        loaders = {"x86_64": "/lib64/ld-linux-x86-64.so.2",
+                   "aarch64": "/lib/ld-linux-aarch64.so.1"}
+        architecture = platform.machine()
+        if architecture not in loaders:
+            raise ValueError(f"Unreviewed Toolbox smoke-test architecture: {architecture}")
+        run([loaders[architecture], "/usr/bin/toolbox", *arguments])
+    else:
+        run([name, *arguments])
+
+
 def install(output):
     import rpm  # Fedora's comparison semantics, including epochs and numeric Release segments.
 
@@ -399,7 +416,7 @@ def install(output):
     installed = {}
     for name, args in smokes.items():
         installed[name] = run(["rpm", "-q", "--qf", "%{NEVRA}\n", name], capture=True).stdout.strip()
-        run([name, *args])
+        smoke_package(name, args)
     for source, expected in PYTHON_BUILDS.items():
         name = expected["primary"]
         installed[name] = run(["rpm", "-q", "--qf", "%{NEVRA}\n", name], capture=True).stdout.strip()

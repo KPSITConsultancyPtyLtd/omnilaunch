@@ -156,16 +156,16 @@
       "application_patches": [
         {
           "file": "go-toolbox-completions.patch",
-          "sha256": "a848e78f942765e768ddaa1f543be88e2cbf7f7e4a606fa2acdc3b491edb54c3",
+          "sha256": "c5c656c68b87690f171717dd26e41b5a4191e880d7e7840af63ba3733cf6c972",
           "source": "https://github.com/containers/toolbox/tree/c66ddd12d9b7dd4b0ea16c2696ea6ed506180959/src",
-          "reason": "OmniLaunch build-only adaptation of the verified Fedora source: generate Bash, Zsh and Fish completions from Meson's exact built target and set TOOLBOX_PATH only for that subprocess, so container builds preserve the original runtime validation.",
+          "reason": "OmniLaunch build-only adaptation of the verified Fedora source: generate Bash, Zsh and Fish completions from Meson's exact built target using its selected local dynamic loader, and set TOOLBOX_PATH only for that subprocess. The packaged /run/host ELF interpreter and original runtime container validation remain unchanged.",
           "before": {
             "meson.build": "2e2c45b76e4cf46e57c207c40cefd29d3cdbf66c7c46ec9f4b6de22b77f16d3d",
             "meson_generate_completions.py": "329891042dbb477c6483aeab5fd26aab2e8b83a3c7c6400931d93f90a0fb6e16"
           },
           "after": {
-            "meson.build": "7d80861d75cee5eb8a5dc8e0006724d7dea7112975162e12542e3189d3e8899f",
-            "meson_generate_completions.py": "81237cddc803eb85f30e83728b509c2049848dd0e9802970e660d21b44a7d7ce"
+            "meson.build": "91032b819cbf32425b9bfee132814cbe65b5d13992217d2a2c6d60b452c89059",
+            "meson_generate_completions.py": "8364267d9886db82bfbb50d31ddb34e3d45ec2b173bab15d4c6fe67f18a69796"
           }
         }
       ]

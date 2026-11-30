@@ -172,6 +172,37 @@ class GoRpmBuildTests(unittest.TestCase):
             deps.assert_not_called()
 
 
+class GoRpmSmokeTests(unittest.TestCase):
+    def test_toolbox_uses_the_native_loader_for_the_installed_elf(self):
+        for architecture, loader in (("x86_64", "/lib64/ld-linux-x86-64.so.2"),
+                                     ("aarch64", "/lib/ld-linux-aarch64.so.1")):
+            with self.subTest(architecture=architecture), \
+                    patch.object(build.platform, "machine", return_value=architecture), \
+                    patch.object(build, "run") as execute:
+                build.smoke_package("toolbox", ["--version"])
+                execute.assert_called_once_with([loader, "/usr/bin/toolbox", "--version"])
+
+    def test_loader_failure_stops_the_install_smoke(self):
+        error = subprocess.CalledProcessError(17, ["loader", "/usr/bin/toolbox", "--version"])
+        with patch.object(build.platform, "machine", return_value="x86_64"), \
+                patch.object(build, "run", side_effect=error), \
+                self.assertRaises(subprocess.CalledProcessError) as raised:
+            build.smoke_package("toolbox", ["--version"])
+        self.assertIs(raised.exception, error)
+
+    def test_unknown_toolbox_architecture_cannot_guess_a_loader(self):
+        with patch.object(build.platform, "machine", return_value="unreviewed"), \
+                patch.object(build, "run") as execute, \
+                self.assertRaisesRegex(ValueError, "Unreviewed Toolbox"):
+            build.smoke_package("toolbox", ["--version"])
+        execute.assert_not_called()
+
+    def test_other_installed_packages_keep_their_original_smoke(self):
+        with patch.object(build, "run") as execute:
+            build.smoke_package("podman", ["--version"])
+        execute.assert_called_once_with(["podman", "--version"])
+
+
 class GoRpmInstallTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
