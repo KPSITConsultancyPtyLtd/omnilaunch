@@ -20,6 +20,7 @@ PACKAGES = {"python-anyio": ("anyio", "anyio"),
             "python-pillow": ("Pillow", "PIL"),
             "python-certifi": ("certifi", "certifi")}
 SYSTEM_BUNDLE = Path("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem")
+MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 # DER SHA-256 fingerprints, independently calculated from the authenticated
 # original Fedora Certifi source bundle. NSS3.131.1 removes these three roots:
 # https://firefox-source-docs.mozilla.org/security/nss/releases/nss_3_131_1.html
@@ -171,10 +172,17 @@ def check_certifi() -> dict:
         raise SecurityCheckError("Certifi no longer uses Fedora's system CA trust bundle")
     if list(Path(certifi.__file__).parent.glob("*.pem")):
         raise SecurityCheckError("Certifi unexpectedly contains a private CA bundle")
-    with SYSTEM_BUNDLE.open(encoding="ascii") as stream:
-        content = stream.read(8 * 1024 * 1024 + 1)
-    if len(content) > 8 * 1024 * 1024:
+    with SYSTEM_BUNDLE.open("rb") as stream:
+        encoded = stream.read(MAX_BUNDLE_BYTES + 1)
+    if len(encoded) > MAX_BUNDLE_BYTES:
         raise SecurityCheckError("System CA bundle exceeds the permitted size")
+    try:
+        # Fedora's certifi.contents() reads strict UTF-8 with universal newlines.
+        # CA labels/comments can be Unicode; bound bytes before decoding them.
+        with io.TextIOWrapper(io.BytesIO(encoded), encoding="utf-8") as stream:
+            content = stream.read()
+    except UnicodeDecodeError as error:
+        raise SecurityCheckError("System CA bundle is not valid UTF-8") from error
     if certifi.contents() != content:
         raise SecurityCheckError("Certifi contents differ from the effective Fedora CA bundle")
     fingerprints = bundle_fingerprints(content)

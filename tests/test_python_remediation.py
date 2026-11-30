@@ -283,6 +283,19 @@ class PythonPreparationTests(unittest.TestCase):
 
 
 class PythonSecurityChecks(unittest.TestCase):
+    def certifi_bundle(self, content):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        module = root / "certifi/__init__.py"
+        module.parent.mkdir()
+        module.write_bytes(b"pass\n")
+        bundle = root / "system-ca.pem"
+        bundle.write_bytes(content)
+        fake = SimpleNamespace(__file__=str(module), where=lambda: str(bundle),
+                               contents=lambda: bundle.read_text(encoding="utf-8"))
+        return bundle, fake
+
     def test_pillow_probe_uses_concrete_decoder_and_detects_stale_frame_storage(self):
         class AbstractImageFile(ABC):
             def __init__(self, stream):
@@ -332,21 +345,53 @@ class PythonSecurityChecks(unittest.TestCase):
         with self.assertRaisesRegex(checks.SecurityCheckError, "empty or malformed"):
             checks.bundle_fingerprints("")
 
+    def test_certifi_accepts_utf8_comments_and_preserves_exact_contents(self):
+        # Public ISRG Root X1 copied from the pinned Certifi2026.10.19 source.
+        certificate = (REPO / "tests/fixtures/isrg-root-x1.pem").read_text()
+        self.assertEqual(checks.bundle_fingerprints(certificate),
+                         {"96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"})
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                content = ("# Trusted CA — Łódź\n" + certificate).replace("\n", newline).encode("utf-8")
+                bundle, fake = self.certifi_bundle(content)
+                with mock.patch.dict("sys.modules", {"certifi": fake}), \
+                        mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
+                    result = checks.check_certifi()
+                    self.assertEqual(result["certificates"], 1)
+                    self.assertTrue(result["revoked_emsign_roots_absent"])
+                    with mock.patch.object(fake, "contents", return_value="# Different comment\n" + certificate):
+                        with self.assertRaisesRegex(checks.SecurityCheckError, "contents differ"):
+                            checks.check_certifi()
+
+    def test_certifi_rejects_malformed_utf8_before_reading_package_contents(self):
+        bundle, fake = self.certifi_bundle(b"# Invalid UTF-8: \xff\n")
+        with mock.patch.dict("sys.modules", {"certifi": fake}), \
+                mock.patch.object(checks, "SYSTEM_BUNDLE", bundle), \
+                mock.patch.object(fake, "contents") as contents:
+            with self.assertRaisesRegex(checks.SecurityCheckError, "not valid UTF-8"):
+                checks.check_certifi()
+        contents.assert_not_called()
+
+    def test_certifi_bundle_limit_counts_utf8_bytes_before_decoding(self):
+        content = ("# " + "Ł" * 513).encode("utf-8")
+        self.assertLess(len(content.decode("utf-8")), 1024)
+        bundle, fake = self.certifi_bundle(content)
+        with mock.patch.dict("sys.modules", {"certifi": fake}), \
+                mock.patch.object(checks, "SYSTEM_BUNDLE", bundle), \
+                mock.patch.object(checks, "MAX_BUNDLE_BYTES", 1024), \
+                mock.patch.object(fake, "contents") as contents:
+            with self.assertRaisesRegex(checks.SecurityCheckError, "permitted size"):
+                checks.check_certifi()
+        contents.assert_not_called()
+
     def test_known_compromised_ca_is_rejected_in_effective_bundle(self):
         certificate = (REPO / "tests/fixtures/revoked-emsign-g3.pem").read_text()
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest()
         self.assertIn(fingerprint, checks.REVOKED_ROOTS)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            module = root / "certifi/__init__.py"
-            module.parent.mkdir()
-            module.write_bytes(b"pass\n")
-            bundle = root / "system-ca.pem"
-            bundle.write_bytes(certificate.encode())
-            fake = SimpleNamespace(__file__=str(module), where=lambda: str(bundle), contents=lambda: certificate)
-            with mock.patch.dict("sys.modules", {"certifi": fake}), mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
-                with self.assertRaisesRegex(checks.SecurityCheckError, "Revoked roots"):
-                    checks.check_certifi()
+        bundle, fake = self.certifi_bundle(("# Revoked CA — Łódź\n" + certificate).encode("utf-8"))
+        with mock.patch.dict("sys.modules", {"certifi": fake}), mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
+            with self.assertRaisesRegex(checks.SecurityCheckError, "Revoked roots"):
+                checks.check_certifi()
 
 
 if __name__ == "__main__":
