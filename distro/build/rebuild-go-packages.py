@@ -15,7 +15,13 @@ import tempfile
 import urllib.parse
 
 
-PACKAGES = {"gocryptfs", "ipp-usb", "toolbox", "skopeo", "buildah", "podman"}
+GO_PACKAGES = {"gocryptfs", "ipp-usb", "toolbox", "skopeo", "buildah", "podman"}
+PYTHON_BUILDS = {
+    "python-anyio": {"primary": "python3-anyio", "version": "4.14.2", "release": "0.fc44.omnilaunch.1"},
+    "python-pillow": {"primary": "python3-pillow", "version": "13.0.0", "release": "0.fc44.omnilaunch.1"},
+    "python-certifi": {"primary": "python3-certifi", "version": "2026.10.19", "release": "0.fc44.omnilaunch.1"},
+}
+PACKAGES = GO_PACKAGES | PYTHON_BUILDS.keys()
 KEY_FINGERPRINT = "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"
 BUILD_USER = "omnilaunch-rpm"
 RELEASE_SUFFIX = ".omnilaunch.1"
@@ -49,13 +55,18 @@ def digest(path):
     return checksum.hexdigest()
 
 
-def read_sources(path):
+def read_sources(path, *, ecosystem="go"):
     data = json.loads(Path(path).read_text())
-    if (data.get("schema") != 1 or data.get("fedora") != 44 or data.get("fedora_key_fingerprint") != KEY_FINGERPRINT
-            or data.get("go_minimum") != "1.26.11"):
+    if (data.get("schema") != 1 or data.get("fedora") != 44 or data.get("fedora_key_fingerprint") != KEY_FINGERPRINT):
         raise ValueError("Unrecognized Fedora source manifest or signing key")
+    if ecosystem == "go" and data.get("go_minimum") == "1.26.11":
+        expected_packages = GO_PACKAGES
+    elif ecosystem == "python" and data.get("ecosystem") == "python":
+        expected_packages = PYTHON_BUILDS.keys()
+    else:
+        raise ValueError("Unrecognized package ecosystem or reviewed toolchain")
     packages = data.get("packages", [])
-    if len(packages) != len(PACKAGES) or {p.get("name") for p in packages} != PACKAGES:
+    if len(packages) != len(expected_packages) or {p.get("name") for p in packages} != expected_packages:
         raise ValueError("The complete reviewed Fedora package set is required")
     for package in packages:
         for key in ("name", "version", "release", "epoch"):
@@ -72,7 +83,23 @@ def read_sources(path):
                     f'{package["name"]}-{package["version"]}-{package["release"]}.src.rpm')
         if package.get("url") != expected:
             raise ValueError("Source RPM must use the exact reviewed Fedora-signed Koji path")
+        if ecosystem == "python":
+            if package.get("build") != PYTHON_BUILDS[package["name"]]:
+                raise ValueError("Python RPM output must match its reviewed version and upgrade ordering")
+        elif "build" in package:
+            raise ValueError("Go maintenance rebuilds must preserve the original source version")
     return data
+
+
+def expected_build(package):
+    if package["name"] in PYTHON_BUILDS:
+        if package.get("build") != PYTHON_BUILDS[package["name"]]:
+            raise ValueError("Python RPM no longer matches its reviewed output identity")
+        return package["build"]
+    if package["name"] not in GO_PACKAGES or "build" in package:
+        raise ValueError("Unrecognized maintenance rebuild output")
+    return {"primary": package["name"], "version": package["version"],
+            "release": package["release"] + RELEASE_SUFFIX}
 
 
 def rpm_metadata(path):
@@ -167,6 +194,7 @@ def build(source_dir, output):
     import pwd
 
     manifest = read_sources(source_dir / "go-srpm-sources.json")
+    python_manifest = read_sources(source_dir / "python-srpm-sources.json", ecosystem="python")
     if run(["rpm", "--eval", "%{fedora}"], capture=True).stdout.strip() != "44":
         raise ValueError("These reviewed rebuilds require a Fedora 44 build root")
     go_version = run(["go", "env", "GOVERSION"], capture=True).stdout.strip()
@@ -183,9 +211,9 @@ def build(source_dir, output):
         temporary = Path(temporary)
         temporary.chmod(0o755)
         keyring = prepare_keyring(temporary)
-        for package in manifest["packages"]:
+        for package in manifest["packages"] + python_manifest["packages"]:
             name = package["name"]
-            print(f"==> Rebuilding Fedora package {name} with {go_version}", flush=True)
+            print(f"==> Rebuilding Fedora package {name} with reviewed security changes", flush=True)
             original = output / "sources" / Path(urllib.parse.urlsplit(package["url"]).path).name
             download_source(package, original, keyring)
             topdir = temporary / name
@@ -202,29 +230,34 @@ def build(source_dir, output):
             if len(specs) != 1 or specs[0].name != f"{name}.spec":
                 raise ValueError(f"Expected the original {name}.spec in the source RPM")
             spec = specs[0]
-            build_dependencies(spec, topdir)
-            run(["rpmbuild", "-bp", "--define", f"_topdir {topdir}", spec], user=True, log=logs / "prep.log")
             record = topdir / "remediation.json"
-            run(["python3", source_dir / "prepare-go-rpm.py", "--package", name, "--spec", spec,
-                 "--sources", topdir / "SOURCES", "--build-dir", topdir / "BUILD",
-                 "--release", package["release"], "--version", package["version"], "--record", record],
-                user=True, log=logs / "remediation.log")
+            arguments = ["--package", name, "--spec", spec, "--sources", topdir / "SOURCES",
+                         "--release", package["release"], "--version", package["version"], "--record", record]
+            if name in GO_PACKAGES:
+                build_dependencies(spec, topdir)
+                run(["rpmbuild", "-bp", "--define", f"_topdir {topdir}", spec], user=True, log=logs / "prep.log")
+                helper = "prepare-go-rpm.py"
+                arguments += ["--build-dir", topdir / "BUILD"]
+            else:
+                # Replace the reviewed upstream Python source before the original %prep runs.
+                helper = "prepare-python-rpm.py"
+            run(["python3", source_dir / helper, *arguments], user=True, log=logs / "remediation.log")
             build_dependencies(spec, topdir)
             rpm_build(spec, topdir, logs)
-            expected_release = package["release"] + RELEASE_SUFFIX
+            expected = expected_build(package)
             outputs = []
             for binary in sorted((topdir / "RPMS").rglob("*.rpm")):
                 metadata = rpm_metadata(binary)
                 if metadata["name"].endswith(("-debuginfo", "-debugsource")):
                     continue
                 if (metadata["epoch"], metadata["version"], metadata["release"]) != (
-                        package["epoch"], package["version"], expected_release):
-                    raise ValueError(f"Rebuilt package changed epoch/version or lost its maintenance release: {binary}")
+                        package["epoch"], expected["version"], expected["release"]):
+                    raise ValueError(f"Rebuilt package does not match its reviewed RPM identity: {binary}")
                 target = output / "rpms" / binary.name
                 shutil.copy2(binary, target)
                 outputs.append({**metadata, "filename": binary.name, "sha256": digest(target)})
-            if not any(item["name"] == name for item in outputs):
-                raise ValueError(f"The rebuild did not produce its primary package: {name}")
+            if not any(item["name"] == expected["primary"] for item in outputs):
+                raise ValueError(f"The rebuild did not produce its primary package: {expected['primary']}")
             dependency_evidence = None
             if name in ("podman", "buildah", "skopeo"):
                 primary = [item for item in outputs if item["name"] == name]
@@ -265,7 +298,8 @@ def select_rpms(output, provenance, compare):
     filenames = set()
     for package in provenance["packages"]:
         source = package["source"]
-        if not any(binary["name"] == source["name"] for binary in package["rpms"]):
+        expected = expected_build(source)
+        if not any(binary["name"] == expected["primary"] for binary in package["rpms"]):
             raise ValueError("Security rebuild lacks its primary package")
         for binary in package["rpms"]:
             filename = binary["filename"]
@@ -274,9 +308,9 @@ def select_rpms(output, provenance, compare):
             if filename in filenames:
                 raise ValueError("Duplicate rebuilt package output")
             filenames.add(filename)
-            expected_source = f'{source["name"]}-{source["version"]}-{source["release"]}{RELEASE_SUFFIX}.src.rpm'
+            expected_source = f'{source["name"]}-{expected["version"]}-{expected["release"]}.src.rpm'
             if (binary["epoch"], binary["version"], binary["release"], binary["sourcerpm"]) != (
-                    source["epoch"], source["version"], source["release"] + RELEASE_SUFFIX, expected_source):
+                    source["epoch"], expected["version"], expected["release"], expected_source):
                 raise ValueError("Rebuilt RPM no longer matches its reviewed Fedora source")
             path = output / "rpms" / filename
             if path.is_symlink() or digest(path) != binary["sha256"]:
@@ -321,6 +355,11 @@ def install(output):
     for name, args in smokes.items():
         installed[name] = run(["rpm", "-q", "--qf", "%{NEVRA}\n", name], capture=True).stdout.strip()
         run([name, *args])
+    for source, expected in PYTHON_BUILDS.items():
+        name = expected["primary"]
+        installed[name] = run(["rpm", "-q", "--qf", "%{NEVRA}\n", name], capture=True).stdout.strip()
+        run(["python3", Path(__file__).with_name("check-python-security.py"), "--package", source,
+             "--minimum-version", expected["version"]])
     destination = Path("/usr/share/omnilaunch-os")
     destination.mkdir(parents=True, exist_ok=True)
     provenance["installed_packages"] = installed

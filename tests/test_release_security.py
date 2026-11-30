@@ -183,6 +183,22 @@ class ScanCoverageTests(unittest.TestCase):
             with self.subTest(sbom=sbom), self.assertRaisesRegex(ValueError, "no RPM inventory"):
                 scan.validate(sbom, self.report, self.report, inventory)
 
+    def test_fedora_inventory_is_separate_from_mandatory_vulnerability_scanning(self):
+        script = (ROOT / "distro/ci/scan-image.sh").read_text()
+        passes = script.split('sudo "$work/trivy" rootfs')[1:]
+        self.assertEqual(len(passes), 3)
+        # Trivy 0.76.2 drops unsupported Fedora OS results only when vuln is on.
+        self.assertIn("--format cyclonedx", passes[0])
+        self.assertNotIn("--scanners", passes[0])
+        self.assertIn("--format json", passes[1])
+        for scan_pass in passes:
+            self.assertIn("--skip-db-update", scan_pass)
+            self.assertIn("--detection-priority comprehensive", scan_pass)
+        for vulnerability_pass in passes[1:]:
+            self.assertIn("--scanners vuln", vulnerability_pass)
+        self.assertIn("--ignore-unfixed --severity HIGH,CRITICAL --exit-code 1", passes[2])
+        self.assertIn('python3 "$scripts/check-scan.py"', passes[1])
+
     def test_rpm_ownership_cannot_suppress_existing_go_findings(self):
         with self.assertRaisesRegex(ValueError, "lost Go findings"):
             scan.validate(self.sbom, self.report, {"Results": []}, self.inventory)

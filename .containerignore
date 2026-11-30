@@ -47,6 +47,11 @@
 !distro/build/omnilaunch-os-verify-updates
 !distro/build/omnilaunch-os-welcome
 !distro/build/prepare-go-rpm.py
+!distro/build/prepare-python-rpm.py
+!distro/build/check-python-security.py
+!distro/build/python-remediation.json
+!distro/build/python-srpm-sources.json
+!distro/build/python-pillow-mingw.patch
 !distro/build/rebuild-cosign.py
 !distro/build/rebuild-go-packages.py
 !distro/build/record-go-dependencies.py

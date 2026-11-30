@@ -112,11 +112,11 @@ class GoPreparationTests(unittest.TestCase):
     def backport(self):
         before, after = "package example\n// original\n", "package example\n// reviewed backport\n"
         name = "security.go"
-        (self.project / name).write_text(before)
+        (self.project / name).write_bytes(before.encode())
         patch = self.root / "go-example.patch"
         payload = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
                                               fromfile="a/" + name, tofile="b/" + name))
-        patch.write_text(payload)
+        patch.write_bytes(payload.encode())
         return {"file": patch.name, "sha256": hashlib.sha256(payload.encode()).hexdigest(),
                 "source": "https://example.org/reviewed-commit",
                 "before": {name: hashlib.sha256(before.encode()).hexdigest()},

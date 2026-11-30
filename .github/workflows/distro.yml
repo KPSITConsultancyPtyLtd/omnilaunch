@@ -76,7 +76,7 @@ jobs:
       - name: Unit test the release source before building
         run: python3 -m unittest discover -s tests -q
 
-      - name: Rebuild patched Fedora Go packages and run their original checks
+      - name: Rebuild patched Fedora packages and run their original checks
         timeout-minutes: 120
         run: bash distro/ci/build-rpms.sh "$WORK"
 
@@ -243,7 +243,7 @@ jobs:
       - name: Unit test the release source before building
         run: python3 -m unittest discover -s tests -q
 
-      - name: Rebuild patched Fedora Go packages and run their original checks
+      - name: Rebuild patched Fedora packages and run their original checks
         timeout-minutes: 120
         run: bash distro/ci/build-rpms.sh "$WORK"
 

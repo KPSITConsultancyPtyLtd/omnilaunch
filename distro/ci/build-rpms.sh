@@ -20,7 +20,8 @@ trap cleanup EXIT
 
 [[ -c /dev/fuse ]] || sudo modprobe fuse
 [[ -c /dev/fuse ]] || { echo "Fedora's gocryptfs tests require /dev/fuse" >&2; exit 1; }
-security_options=()
+# Keep mandatory options in this array so nounset is also safe on older Bash.
+security_options=(--device=/dev/fuse --cap-add=SYS_ADMIN)
 if [[ -r /sys/module/apparmor/parameters/enabled ]] &&
         [[ $(cat /sys/module/apparmor/parameters/enabled) == Y ]]; then
     # Ubuntu's default container profile denies the mounts tested by fusermount.
@@ -32,7 +33,7 @@ fi
 evidence="$work/tmp/rpm-build-evidence"
 mkdir -p "$evidence"
 sudo TMPDIR="$work/tmp" podman build --pull=newer --target go-security \
-    --device=/dev/fuse --cap-add=SYS_ADMIN "${security_options[@]}" \
+    "${security_options[@]}" \
     --iidfile "$context/image-id" -t "$image_tag" -f "$source_dir/distro/Containerfile" "$source_dir" \
     2>&1 | tee "$evidence/build.log"
 image_id=$(sudo cat "$context/image-id")
@@ -51,7 +52,8 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 data = json.loads((root / "provenance.json").read_text())
-expected = {"gocryptfs", "ipp-usb", "toolbox", "skopeo", "buildah", "podman"}
+expected = {"gocryptfs", "ipp-usb", "toolbox", "skopeo", "buildah", "podman",
+            "python-anyio", "python-pillow", "python-certifi"}
 if data.get("schema") != 1 or data.get("fedora") != 44 or len(data.get("packages", [])) != len(expected):
     raise SystemExit("Incomplete Fedora RPM rebuild provenance")
 if {entry["source"]["name"] for entry in data["packages"]} != expected:

@@ -77,11 +77,19 @@ release acceptance checks. Deploy only after the relevant checks pass for the re
 Use scheduled rebuilds for Fedora security updates and review vulnerability reports. Investigate upstream
 blockers; do not remove scanning or add blanket ignores just to make a build green.
 
-The targeted Go RPM rebuilds use signed Fedora 44 source packages, verified dependency checksums and
-the original package specifications. The `.omnilaunch.1` release suffix distinguishes the rebuild while
-allowing a subsequent Fedora package release to replace it. Review each new source pin and dependency
-override; the preparation guard rejects unexpected specification, source or vendor changes. Retain the
-patched source RPMs, original test logs and dependency provenance with the corresponding release.
+The targeted Go and Python RPM rebuilds start from signed Fedora 44 source packages and retain their
+reviewed packaging and integration. Go dependency updates use verified module checksums. Python
+updates use exact checksum-pinned upstream source releases, preserving Fedora's native-library and
+system-certificate policies. Pillow's package tests must succeed; the original spec's ignored pytest
+failures are made fatal. The required newer pytest source is a verified build-only input included in the
+source RPM; it is not installed in the OS.
+
+The `.omnilaunch.1` release suffix identifies the Go maintenance rebuilds. Python upstream-version
+updates use release `0.fc44.omnilaunch.1`, so an official Fedora release of the same version can replace
+them normally. Continue maintaining the upstream overrides until Fedora provides packages at least as
+new as those reviewed versions and they pass the same scan. Review each new source pin and dependency
+override; preparation rejects unexpected specification, source or vendor changes. Retain the patched
+source RPMs, actual package test logs and dependency provenance with the corresponding release.
 These modified binary RPMs are OmniLaunch builds; the original Fedora signature authenticates their
 source package, not the rebuilt binaries. Build provenance records their digests, and the final tested
 OS image is authenticated by the release signature. A different Fedora release or Go compiler branch
@@ -108,7 +116,8 @@ do not restore the unsafe parser to accept those signatures.
 
 Cosign source, Go SDK and dependency inputs are independently pinned and checked. The image's
 `/usr/share/omnilaunch-os/cosign-security-rebuild.json` and `go-security-rebuilds.json` record the
-installed rebuilds. The final OCI conversion compares the full active filesystem and image configuration
+installed rebuilds; the latter retains its original filename and covers both Go and Python packages.
+The final OCI conversion compares the full active filesystem and image configuration
 against its input, while retaining an empty `/sysroot`. It follows
 [Chunkah's supported bootc conversion](https://github.com/coreos/chunkah#compatibility-with-bootable-bootc-images).
 Container-runtime SELinux labels are regenerated from the image policy by bootc, as described in

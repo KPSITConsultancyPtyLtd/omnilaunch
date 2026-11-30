@@ -196,11 +196,14 @@ sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" \
 bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$work/security"
 ```
 
-The reviewed source package versions and dependency security floors are in
+The reviewed Go source package versions and dependency security floors are in
 [`build/go-srpm-sources.json`](build/go-srpm-sources.json) and
-[`build/go-remediation.json`](build/go-remediation.json). Each source RPM must match its SHA-256,
+[`build/go-remediation.json`](build/go-remediation.json). The Python source package pins are in
+[`build/python-srpm-sources.json`](build/python-srpm-sources.json). Each original source RPM must match its SHA-256,
 Fedora signature and expected version. The build preserves Fedora packaging, service integration and
-available upstream checks; new Fedora versions retain normal RPM upgrade precedence. The source
+available upstream checks, and makes Pillow's pytest failures fatal. Python release upgrades retain
+Fedora's native libraries and system certificate bundle. New Fedora packages retain normal RPM upgrade
+precedence when they reach the reviewed versions. The source
 artifacts include the patched SRPMs, specs, dependency records and logs. Cosign is rebuilt from its
 checksum-verified upstream module with the patched Go compiler and its verification unit tests.
 

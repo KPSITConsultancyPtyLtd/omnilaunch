@@ -51,6 +51,23 @@ class GoRpmSourceTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertFalse(build.signature_ok(output))
 
+    def test_python_source_pins_require_reviewed_upstream_version_and_release(self):
+        manifest = build.read_sources(ROOT / "distro/build/python-srpm-sources.json", ecosystem="python")
+        self.assertEqual({source["name"] for source in manifest["packages"]}, set(build.PYTHON_BUILDS))
+        for change in (
+            lambda data: data["packages"][0]["build"].update(version="99.0"),
+            lambda data: data["packages"][0]["build"].update(release="2.fc44"),
+            lambda data: data["packages"][0]["build"].update(primary="unrelated-package"),
+            lambda data: data["packages"][0].update(url=data["packages"][0]["url"].replace("/data/signed/6d9f90a6", "")),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                data = copy.deepcopy(manifest)
+                change(data)
+                path = Path(temporary) / "manifest.json"
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    build.read_sources(path, ecosystem="python")
+
     def test_source_metadata_must_match_authenticated_pin(self):
         expected = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"][0]
         actual = {**expected, "source": "1"}
@@ -112,17 +129,19 @@ class GoRpmInstallTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "rpms").mkdir()
-        sources = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"]
+        sources = (build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"]
+                   + build.read_sources(ROOT / "distro/build/python-srpm-sources.json", ecosystem="python")["packages"])
         self.provenance = {"schema": 1, "fedora": 44, "packages": []}
         self.metadata = {}
         for source in sources:
-            release = source["release"] + build.RELEASE_SUFFIX
-            filename = f'{source["name"]}-{source["version"]}-{release}.x86_64.rpm'
+            expected = build.expected_build(source)
+            release = expected["release"]
+            filename = f'{expected["primary"]}-{expected["version"]}-{release}.x86_64.rpm'
             path = self.root / "rpms" / filename
             path.write_bytes(b"independently checked package payload " + source["name"].encode())
-            metadata = {key: source[key] for key in ("name", "epoch", "version")}
+            metadata = {"name": expected["primary"], "epoch": source["epoch"], "version": expected["version"]}
             metadata.update(release=release, arch="x86_64", source="(none)",
-                            sourcerpm=f'{source["name"]}-{source["version"]}-{release}.src.rpm')
+                            sourcerpm=f'{source["name"]}-{expected["version"]}-{release}.src.rpm')
             self.metadata[filename] = metadata
             self.provenance["packages"].append({"source": source, "rpms": [
                 {**metadata, "filename": filename, "sha256": build.digest(path)}]})
@@ -142,7 +161,24 @@ class GoRpmInstallTests(unittest.TestCase):
     def test_reviewed_rebuild_upgrades_older_installed_package(self):
         self.comparison = lambda candidate, current: 1
         result = self.select(subprocess.CompletedProcess([], 0, stdout="0\t0.1\t1.fc44\n"))
-        self.assertEqual({binary["name"] for _, binary in result}, build.PACKAGES)
+        self.assertEqual({binary["name"] for _, binary in result},
+                         build.GO_PACKAGES | {item["primary"] for item in build.PYTHON_BUILDS.values()})
+
+    def test_python_upgrade_comparison_uses_new_version_and_yields_to_official_release(self):
+        comparisons = []
+
+        def compare(candidate, installed):
+            comparisons.append((candidate, installed))
+            # An official release 1 of the identical upstream version supersedes
+            # our release 0; the actual ordering callback is RPM's labelCompare.
+            if candidate[1] == "13.0.0":
+                self.assertEqual(candidate, ("0", "13.0.0", "0.fc44.omnilaunch.1"))
+                self.assertEqual(installed, ("0", "13.0.0", "1.fc44"))
+            return -1
+
+        self.comparison = compare
+        self.assertEqual(self.select(subprocess.CompletedProcess([], 0, stdout="0\t13.0.0\t1.fc44\n")), [])
+        self.assertTrue(any(candidate[1] == "13.0.0" for candidate, _ in comparisons))
 
     def test_packages_not_installed_are_not_added(self):
         self.comparison = lambda candidate, current: 1
@@ -202,7 +238,8 @@ elif args[:2] == ['podman', 'cp']:
     for name in ['sources', 'logs', 'rpms', 'cosign']:
         (target / name).mkdir(parents=True)
     packages = []
-    for name in ['gocryptfs', 'ipp-usb', 'toolbox', 'skopeo', 'buildah', 'podman']:
+    for name in ['gocryptfs', 'ipp-usb', 'toolbox', 'skopeo', 'buildah', 'podman',
+                 'python-anyio', 'python-pillow', 'python-certifi']:
         filename = name + '-rebuilt.src.rpm'
         (target / 'sources' / filename).write_text('source artifact')
         packages.append({'source': {'name': name}, 'rebuilt_source': {'filename': filename}})

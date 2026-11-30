@@ -10,6 +10,7 @@ cat > "$output/coverage.txt" <<'COVERAGE'
 Fedora RPM security patches: DNF5 security advisories from enabled repositories.
 Trivy: full package inventory and supported language/binary vulnerability detection.
 The mounted-root scan uses comprehensive detection, including RPM-owned Go binaries.
+CycloneDX is an inventory-only pass; complete vulnerabilities are recorded separately.
 The raw OCI report is retained and checked for findings lost during normalization.
 Trivy does not provide Fedora RPM CVE matching. A clean report is not a universal
 security guarantee; RPM Fusion/custom runtimes depend on their upstream advisories.
@@ -72,8 +73,12 @@ rootfs=$(sudo podman mount "$container")
 # Comprehensive mode intentionally retains upstream findings for RPM-owned
 # binaries: Fedora RPM CVE matching is unsupported, and ownership alone is not
 # evidence that a bundled Go dependency or toolchain has been patched.
+# Fedora has no Trivy OS vulnerability driver. In 0.76.2 enabling that scanner
+# also discards its RPM inventory result; CycloneDX's default inventory-only
+# scanner preserves the real packages. Both vulnerability passes below remain
+# mandatory and comprehensive, with the same frozen advisory database.
 sudo "$work/trivy" rootfs --cache-dir "$work/cache" --skip-db-update \
-    --timeout 20m --scanners vuln --detection-priority comprehensive \
+    --timeout 20m --detection-priority comprehensive \
     --format cyclonedx --output "$output/sbom.cdx.json" "$rootfs"
 sudo "$work/trivy" rootfs --cache-dir "$work/cache" --skip-db-update \
     --timeout 20m --scanners vuln --detection-priority comprehensive \
