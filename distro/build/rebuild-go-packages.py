@@ -26,6 +26,18 @@ KEY_FINGERPRINT = "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"
 BUILD_USER = "omnilaunch-rpm"
 RELEASE_SUFFIX = ".omnilaunch.1"
 RPM_FORMAT = "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCEPACKAGE}\t%{SOURCERPM}\n"
+BUILD_USER_PROBE = """import json, os, resource, sys
+uid, gid = os.geteuid(), os.getegid()
+if uid == 0 or (uid, gid) != (int(sys.argv[1]), int(sys.argv[2])):
+    raise SystemExit(f"RPM build must run as the unprivileged builder; observed uid={uid}, gid={gid}")
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if hard != resource.RLIM_INFINITY and hard < 4096:
+    raise SystemExit(f"RPM builder requires hard RLIMIT_NOFILE >= 4096; observed soft={soft}, hard={hard}")
+if soft != resource.RLIM_INFINITY and soft < 4096:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, hard))
+verified = resource.getrlimit(resource.RLIMIT_NOFILE)
+print(json.dumps({"uid": uid, "gid": gid, "nofile_before": [soft, hard], "nofile_verified": list(verified)}))
+"""
 
 
 def run(argv, *, capture=False, check=True, log=None, user=False):
@@ -210,6 +222,12 @@ def build(source_dir, output):
     for name in ("rpms", "sources", "logs"):
         (output / name).mkdir(parents=True, exist_ok=True)
     builder = pwd.getpwnam(BUILD_USER)
+    # runuser resets the soft limit before PAM; the inherited hard limit must
+    # still allow gocryptfs's original tests to request at least 4096 descriptors.
+    environment = json.loads(run(["python3", "-c", BUILD_USER_PROBE, builder.pw_uid, builder.pw_gid],
+                                 user=True, capture=True).stdout)
+    print("Unprivileged RPM build environment: " + json.dumps(environment), flush=True)
+    (output / "logs" / "build-environment.json").write_text(json.dumps(environment, indent=2) + "\n")
     records = []
     with tempfile.TemporaryDirectory(prefix="omnilaunch-srpm-", dir="/var/tmp") as temporary:
         temporary = Path(temporary)
@@ -290,7 +308,8 @@ def build(source_dir, output):
                             "dependency_evidence": dependency_evidence})
             shutil.rmtree(topdir)
     (output / "provenance.json").write_text(json.dumps(
-        {"schema": 1, "fedora": 44, "go_version": go_version, "packages": records}, indent=2) + "\n")
+        {"schema": 1, "fedora": 44, "go_version": go_version, "build_environment": environment,
+         "packages": records}, indent=2) + "\n")
 
 
 def select_rpms(output, provenance, compare):

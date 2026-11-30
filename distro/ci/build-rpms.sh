@@ -33,6 +33,7 @@ fi
 evidence="$work/tmp/rpm-build-evidence"
 mkdir -p "$evidence"
 sudo TMPDIR="$work/tmp" podman build --pull=newer --target go-security \
+    --ulimit=nofile=65536:65536 \
     "${security_options[@]}" \
     --iidfile "$context/image-id" -t "$image_tag" -f "$source_dir/distro/Containerfile" "$source_dir" \
     2>&1 | tee "$evidence/build.log"

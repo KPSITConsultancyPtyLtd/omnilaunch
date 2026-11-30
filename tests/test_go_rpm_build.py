@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,6 +35,41 @@ class GoRpmSourceTests(unittest.TestCase):
                         "go1.26.11-X:nodwarf5\n"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 build.validate_compiler(version)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and getattr(os, "geteuid", lambda: 0)() != 0,
+                     "kernel resource-limit probe requires an ordinary Linux test user")
+class GoRpmBuildEnvironmentTests(unittest.TestCase):
+    def probe(self, soft, hard, *, uid=None):
+        code = ("import resource\n"
+                f"resource.setrlimit(resource.RLIMIT_NOFILE, ({soft}, {hard}))\n"
+                + build.BUILD_USER_PROBE)
+        return subprocess.run([sys.executable, "-c", code,
+                               str(os.geteuid() if uid is None else uid), str(os.getegid())],
+                              capture_output=True, text=True, timeout=10)
+
+    def test_unprivileged_builder_can_raise_runuser_soft_limit_with_sufficient_hard_limit(self):
+        result = self.probe(1024, 4096)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = json.loads(result.stdout)
+        self.assertEqual(evidence["uid"], os.geteuid())
+        self.assertEqual(evidence["gid"], os.getegid())
+        self.assertEqual(evidence["nofile_before"], [1024, 4096])
+        self.assertEqual(evidence["nofile_verified"], [4096, 4096])
+
+    def test_inherited_hard_1024_fails_before_a_package_build(self):
+        result = self.probe(1024, 1024)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hard RLIMIT_NOFILE >= 4096", result.stderr)
+        self.assertIn("soft=1024, hard=1024", result.stderr)
+
+    def test_wrong_builder_identity_is_rejected(self):
+        result = self.probe(1024, 1024, uid=os.geteuid() + 1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unprivileged builder", result.stderr)
+
+
+class GoRpmSourceIntegrityTests(unittest.TestCase):
 
     def test_source_pins_require_exact_fedora_signed_locations(self):
         manifest = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")
@@ -282,6 +318,7 @@ else:
         command = next(command for command in commands if command[:2] == ["podman", "build"])
         self.assertIn("--cap-add=SYS_ADMIN", command)
         self.assertIn("--device=/dev/null", command)
+        self.assertIn("--ulimit=nofile=65536:65536", command)
         self.assertEqual(command[command.index("--target") + 1], "go-security")
         self.assertNotIn("--privileged", command)
         self.assertFalse(any("secret" in argument for argument in command))
