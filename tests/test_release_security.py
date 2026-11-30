@@ -23,6 +23,8 @@ def module_from_script(name, relative):
 
 verify = module_from_script("release_verify", "distro/build/omnilaunch-os-verify-image")
 metadata = module_from_script("release_metadata", "distro/ci/release-metadata.py")
+scan = module_from_script("release_scan", "distro/ci/check-scan.py")
+provenance = module_from_script("scan_provenance", "distro/ci/scan-provenance.py")
 
 
 class ImageVerificationTests(unittest.TestCase):
@@ -166,6 +168,66 @@ class ReleaseMetadataTests(unittest.TestCase):
             self.validate()
 
 
+class ScanCoverageTests(unittest.TestCase):
+    def setUp(self):
+        self.sbom = {"components": [{"name": "podman", "purl": "pkg:rpm/fedora/podman@5.8.9-1.fc44"}]}
+        self.inventory = {"rpms": [{"name": "podman", "version": "5:5.8.9-1.fc44"}]}
+        self.report = {"Results": [{"Type": "gobinary", "Target": "sysroot/ostree/repo/objects/example",
+            "Vulnerabilities": [{"PkgName": "stdlib", "InstalledVersion": "v1.26.9",
+                                 "VulnerabilityID": "CVE-example"}]}]}
+
+    def test_empty_rpm_inventory_is_not_a_clean_image(self):
+        for sbom, inventory in (({"components": []}, self.inventory), (self.sbom, {"rpms": []})):
+            with self.subTest(sbom=sbom), self.assertRaisesRegex(ValueError, "no RPM inventory"):
+                scan.validate(sbom, self.report, self.report, inventory)
+
+    def test_rpm_ownership_cannot_suppress_existing_go_findings(self):
+        with self.assertRaisesRegex(ValueError, "lost Go findings"):
+            scan.validate(self.sbom, self.report, {"Results": []}, self.inventory)
+
+    def test_findings_survive_canonical_path_changes(self):
+        mounted = json.loads(json.dumps(self.report))
+        mounted["Results"][0]["Target"] = "usr/bin/podman"
+        self.inventory["go_binaries"] = [{"target": self.report["Results"][0]["Target"],
+                                         "active_paths": [{"path": "/usr/bin/podman"}]}]
+        self.assertEqual(scan.validate(self.sbom, self.report, mounted, self.inventory), 1)
+
+    def test_another_binary_cannot_mask_a_lost_finding(self):
+        mounted = json.loads(json.dumps(self.report))
+        mounted["Results"][0]["Target"] = "usr/bin/different-program"
+        with self.assertRaisesRegex(ValueError, "lost Go findings"):
+            scan.validate(self.sbom, self.report, mounted, self.inventory)
+
+    def test_provenance_maps_real_hardlinks_to_installed_rpms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / self.report["Results"][0]["Target"]
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"actual binary bytes")
+            active = root / "usr/bin/podman"
+            active.parent.mkdir(parents=True)
+            os.link(target, active)
+
+            def query(args):
+                if args[0] == "-qa":
+                    return "podman\t5:5.8.9-1.fc44\tx86_64\tFedora Project\n"
+                self.assertEqual(args[:2], ["-qf", "/usr/bin/podman"])
+                return "podman-5:5.8.9-1.fc44.x86_64\n"
+
+            result = provenance.collect(self.report, root, query)
+            binary = result["go_binaries"][0]
+            self.assertEqual(binary["hardlinks"], 2)
+            self.assertEqual(binary["sha256"], hashlib.sha256(b"actual binary bytes").hexdigest())
+            self.assertEqual(binary["active_paths"], [{"path": "/usr/bin/podman",
+                "rpm": "podman-5:5.8.9-1.fc44.x86_64"}])
+            self.assertEqual(result["rpms"][0]["vendor"], "Fedora Project")
+
+    def test_provenance_rejects_paths_outside_the_image(self):
+        report = {"Results": [{"Type": "gobinary", "Target": "../host-file"}]}
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "Unsafe"):
+            provenance.collect(report, Path(directory), lambda args: "pkg\t0:1-1\tx86_64\tFedora\n")
+
+
 @unittest.skipIf(os.name == "nt", "bash availability")
 class VendorAdvisoryGateTests(unittest.TestCase):
     def check_status(self, code):
@@ -249,6 +311,18 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(release.index("python3 -m unittest discover -s tests -q"),
                         release.index("Publish an immutable candidate"))
         self.assertIn("    needs: build", publish)
+
+    def test_only_pr_boot_diagnostics_continue_after_failed_security_gate(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        review = workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0]
+        release = workflow.split("\n  build:\n", 1)[1]
+        self.assertNotIn("continue-on-error", workflow)
+        self.assertIn("!cancelled() && steps.compatibility.outcome == 'success'", review)
+        self.assertIn("steps.security.outcome == 'success' || (github.event_name == 'pull_request' && steps.security.outcome == 'failure')", review)
+        self.assertIn("!cancelled() && steps.validation_live.outcome == 'success'", review)
+        self.assertIn("!cancelled() && steps.validation_iso.outcome == 'success'", review)
+        self.assertNotIn("steps.security.outcome", release)
+        self.assertNotIn("!cancelled()", release)
 
     def test_squashfs_captures_labeled_files_with_preserved_owners(self):
         assemble = (ROOT / "distro/ci/assemble-iso.sh").read_text()

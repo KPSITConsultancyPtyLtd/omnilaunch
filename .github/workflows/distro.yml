@@ -91,6 +91,7 @@ jobs:
       - name: Check the review image
         run: sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" localhost/omnilaunch-os:latest bash /check.sh
       - name: Run real Windows, Linux and Android app scenarios
+        id: compatibility
         timeout-minutes: 40
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,18 +103,25 @@ jobs:
             -v "$WORK/tmp/token:/run/github-token:ro" \
             -v "$PWD:/src:ro" localhost/omnilaunch-os:latest bash /src/distro/build/compat-test.sh
       - name: Gate vendor security updates, scan language dependencies and produce SBOM
+        id: security
         timeout-minutes: 45
         run: bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$RUNNER_TEMP/security"
       - name: Build a validation-only live image with installation disabled
+        id: validation_live
+        # A failed PR security gate remains failed; collect independent boot evidence.
+        if: ${{ !cancelled() && steps.compatibility.outcome == 'success' && (steps.security.outcome == 'success' || (github.event_name == 'pull_request' && steps.security.outcome == 'failure')) }}
         run: |
           sudo TMPDIR="$WORK/tmp" podman build --build-arg VALIDATION_ONLY=1 \
             -t localhost/omnilaunch-os-live:latest -f distro/Containerfile.live .
           sudo podman image prune -f >/dev/null
       - name: Assemble the validation ISO (never published)
+        id: validation_iso
+        if: ${{ !cancelled() && steps.validation_live.outcome == 'success' }}
         env:
           ARCH: ${{ matrix.arch }}
         run: bash distro/ci/make-iso.sh "$WORK" "$ARCH"
       - name: Boot the validation ISO through UEFI and check the running guest
+        if: ${{ !cancelled() && steps.validation_iso.outcome == 'success' }}
         timeout-minutes: 45
         env:
           ARCH: ${{ matrix.arch }}
