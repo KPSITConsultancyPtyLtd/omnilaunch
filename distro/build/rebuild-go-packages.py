@@ -416,7 +416,7 @@ def install(output):
             expected = "\t".join(binary[key] for key in ("epoch", "version", "release"))
             if actual != [expected]:
                 raise ValueError(f'The rebuilt package was not installed as requested: {binary["name"]}')
-    smokes = {"gocryptfs": ["-version"], "ipp-usb": ["version"], "toolbox": ["--version"],
+    smokes = {"gocryptfs": ["-version"], "ipp-usb": ["--help"], "toolbox": ["--version"],
               "skopeo": ["--version"], "buildah": ["--version"], "podman": ["--version"]}
     installed = {}
     for name, args in smokes.items():
