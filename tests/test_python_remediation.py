@@ -343,25 +343,61 @@ class PythonSecurityChecks(unittest.TestCase):
 
     def test_empty_ca_bundle_cannot_pass_the_revocation_check(self):
         with self.assertRaisesRegex(checks.SecurityCheckError, "empty or malformed"):
-            checks.bundle_fingerprints("")
+            checks.bundle_fingerprints(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+        oversized = mock.Mock(spec=ssl.SSLContext)
+        oversized.get_ca_certs.return_value = [b"certificate"] * 10_001
+        with self.assertRaisesRegex(checks.SecurityCheckError, "empty or malformed"):
+            checks.bundle_fingerprints(oversized)
+        oversized.get_ca_certs.assert_called_once_with(binary_form=True)
 
     def test_certifi_accepts_utf8_comments_and_preserves_exact_contents(self):
         # Public ISRG Root X1 copied from the pinned Certifi2026.10.19 source.
         certificate = (REPO / "tests/fixtures/isrg-root-x1.pem").read_text()
-        self.assertEqual(checks.bundle_fingerprints(certificate),
-                         {"96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"})
-        for newline in ("\n", "\r\n"):
-            with self.subTest(newline=newline):
-                content = ("# Trusted CA — Łódź\n" + certificate).replace("\n", newline).encode("utf-8")
-                bundle, fake = self.certifi_bundle(content)
+        self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest(),
+                         "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6")
+        for label in ("CERTIFICATE", "TRUSTED CERTIFICATE"):
+            pem = certificate.replace("BEGIN CERTIFICATE", "BEGIN " + label).replace(
+                "END CERTIFICATE", "END " + label)
+            for newline in ("\n", "\r\n"):
+                with self.subTest(label=label, newline=newline):
+                    content = ("# Trusted CA — Łódź\n" + pem).replace("\n", newline).encode("utf-8")
+                    bundle, fake = self.certifi_bundle(content)
+                    with mock.patch.dict("sys.modules", {"certifi": fake}), \
+                            mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
+                        result = checks.check_certifi()
+                        self.assertEqual(result["certificates"], 1)
+                        self.assertTrue(result["revoked_emsign_roots_absent"])
+                        with mock.patch.object(fake, "contents", return_value="# Different comment\n" + pem):
+                            with self.assertRaisesRegex(checks.SecurityCheckError, "contents differ"):
+                                checks.check_certifi()
+
+    def test_mixed_trusted_pem_cannot_hide_revoked_ca_from_openssl_fingerprints(self):
+        valid = (REPO / "tests/fixtures/isrg-root-x1.pem").read_text()
+        revoked = (REPO / "tests/fixtures/revoked-emsign-g3.pem").read_text()
+        trusted = revoked.replace("BEGIN CERTIFICATE", "BEGIN TRUSTED CERTIFICATE").replace(
+            "END CERTIFICATE", "END TRUSTED CERTIFICATE")
+        bundle, fake = self.certifi_bundle((valid + "\n# Revoked CA — Łódź\n" + trusted).encode("utf-8"))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=str(bundle))
+        loaded = {hashlib.sha256(der).hexdigest() for der in context.get_ca_certs(binary_form=True)}
+        self.assertEqual(len(loaded), 2)
+        self.assertIn(hashlib.sha256(ssl.PEM_cert_to_DER_cert(revoked)).hexdigest(), loaded)
+        with mock.patch.dict("sys.modules", {"certifi": fake}), mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
+            with self.assertRaisesRegex(checks.SecurityCheckError, "Revoked roots"):
+                checks.check_certifi()
+
+    def test_unicode_inside_certificate_data_cannot_be_skipped(self):
+        valid = (REPO / "tests/fixtures/isrg-root-x1.pem").read_text()
+        revoked = (REPO / "tests/fixtures/revoked-emsign-g3.pem").read_text()
+        position = revoked.index("\n") + 17
+        for character in ("\u00a0", "\u200b"):
+            with self.subTest(character=character):
+                corrupted = revoked[:position] + character + revoked[position:]
+                bundle, fake = self.certifi_bundle((valid + "\n" + corrupted).encode("utf-8"))
                 with mock.patch.dict("sys.modules", {"certifi": fake}), \
                         mock.patch.object(checks, "SYSTEM_BUNDLE", bundle):
-                    result = checks.check_certifi()
-                    self.assertEqual(result["certificates"], 1)
-                    self.assertTrue(result["revoked_emsign_roots_absent"])
-                    with mock.patch.object(fake, "contents", return_value="# Different comment\n" + certificate):
-                        with self.assertRaisesRegex(checks.SecurityCheckError, "contents differ"):
-                            checks.check_certifi()
+                    with self.assertRaisesRegex(checks.SecurityCheckError, "empty or malformed"):
+                        checks.check_certifi()
 
     def test_certifi_rejects_malformed_utf8_before_reading_package_contents(self):
         bundle, fake = self.certifi_bundle(b"# Invalid UTF-8: \xff\n")

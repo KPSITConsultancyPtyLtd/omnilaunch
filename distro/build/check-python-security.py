@@ -158,11 +158,13 @@ def check_pillow() -> dict:
             "mode_storage_reallocation": True}
 
 
-def bundle_fingerprints(content: str) -> set[str]:
-    blocks = re.findall(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", content)
-    if not blocks or len(blocks) > 10_000:
+def bundle_fingerprints(context: ssl.SSLContext) -> set[str]:
+    # OpenSSL also accepts TRUSTED CERTIFICATE blocks. Inspect the actual loaded
+    # CA set instead of maintaining a second, narrower PEM parser.
+    certificates = context.get_ca_certs(binary_form=True)
+    if not certificates or len(certificates) > 10_000:
         raise SecurityCheckError("System CA bundle is empty or malformed")
-    return {hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).hexdigest() for block in blocks}
+    return {hashlib.sha256(certificate).hexdigest() for certificate in certificates}
 
 
 def check_certifi() -> dict:
@@ -185,12 +187,15 @@ def check_certifi() -> dict:
         raise SecurityCheckError("System CA bundle is not valid UTF-8") from error
     if certifi.contents() != content:
         raise SecurityCheckError("Certifi contents differ from the effective Fedora CA bundle")
-    fingerprints = bundle_fingerprints(content)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        context.load_verify_locations(cafile=str(SYSTEM_BUNDLE))
+    except ssl.SSLError as error:
+        raise SecurityCheckError("System CA bundle is empty or malformed") from error
+    fingerprints = bundle_fingerprints(context)
     revoked = sorted(REVOKED_ROOTS[item] for item in fingerprints & REVOKED_ROOTS.keys())
     if revoked:
         raise SecurityCheckError("Revoked roots remain in effective trust: " + ", ".join(revoked))
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_verify_locations(cafile=str(SYSTEM_BUNDLE))
     return {"system_bundle": str(SYSTEM_BUNDLE), "certificates": len(fingerprints),
             "revoked_emsign_roots_absent": True}
 
