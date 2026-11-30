@@ -8,15 +8,23 @@ source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [[ ! -e $work/go-security ]] || { echo "Refusing to reuse an existing RPM build context: $work/go-security" >&2; exit 1; }
 
 context=$(mktemp -d "$work/tmp/go-security.XXXXXX")
+test_tmp=
 container=
 image_tag="localhost/omnilaunch-go-security:${context##*/}"
 image_id=
 cleanup() {
     if [[ -n $container ]]; then sudo podman rm -f "$container" >/dev/null || true; fi
     if [[ -n $image_id ]]; then sudo podman rmi --no-prune "$image_tag" >/dev/null || true; fi
+    [[ -z $test_tmp ]] || sudo rm -rf --one-file-system -- "$test_tmp"
     [[ -z $context ]] || sudo rm -rf -- "$context"
 }
 trap cleanup EXIT
+
+# Original filesystem tests need rename whiteouts, unsupported by overlayfs.
+# Expose only this fresh directory; private propagation keeps test FUSE mounts
+# inside the build, and Z relabels only this disposable path on SELinux hosts.
+test_tmp=$(mktemp -d "$work/tmp/rpm-tests.XXXXXX")
+chmod 1777 "$test_tmp"
 
 [[ -c /dev/fuse ]] || sudo modprobe fuse
 [[ -c /dev/fuse ]] || { echo "Fedora's gocryptfs tests require /dev/fuse" >&2; exit 1; }
@@ -34,6 +42,7 @@ evidence="$work/tmp/rpm-build-evidence"
 mkdir -p "$evidence"
 sudo TMPDIR="$work/tmp" podman build --pull=newer --target go-security \
     --ulimit=nofile=65536:65536 \
+    --volume "$test_tmp:/tmp:rw,rprivate,Z" \
     "${security_options[@]}" \
     --iidfile "$context/image-id" -t "$image_tag" -f "$source_dir/distro/Containerfile" "$source_dir" \
     2>&1 | tee "$evidence/build.log"

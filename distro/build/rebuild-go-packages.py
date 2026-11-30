@@ -26,7 +26,8 @@ KEY_FINGERPRINT = "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"
 BUILD_USER = "omnilaunch-rpm"
 RELEASE_SUFFIX = ".omnilaunch.1"
 RPM_FORMAT = "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCEPACKAGE}\t%{SOURCERPM}\n"
-BUILD_USER_PROBE = """import json, os, resource, sys
+BUILD_USER_PROBE = """import ctypes, json, os, resource, stat, sys, tempfile
+from pathlib import Path
 uid, gid = os.geteuid(), os.getegid()
 if uid == 0 or (uid, gid) != (int(sys.argv[1]), int(sys.argv[2])):
     raise SystemExit(f"RPM build must run as the unprivileged builder; observed uid={uid}, gid={gid}")
@@ -36,7 +37,28 @@ if hard != resource.RLIM_INFINITY and hard < 4096:
 if soft != resource.RLIM_INFINITY and soft < 4096:
     resource.setrlimit(resource.RLIMIT_NOFILE, (4096, hard))
 verified = resource.getrlimit(resource.RLIMIT_NOFILE)
-print(json.dumps({"uid": uid, "gid": gid, "nofile_before": [soft, hard], "nofile_verified": list(verified)}))
+mounts = []
+for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    left, right = line.split(" - ", 1)
+    fields = left.split()
+    if fields[4] in ("/", "/tmp"):
+        mounts.append((len(fields[4]), int(fields[0]), right.split()[0]))
+filesystem = max(mounts)[2]
+libc = ctypes.CDLL(None, use_errno=True)
+rename = libc.renameat2
+rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+with tempfile.TemporaryDirectory(prefix="rpm-whiteout-", dir="/tmp") as directory:
+    root = Path(directory)
+    for flags in (4, 5):
+        source, destination = root / f"before-{flags}", root / f"after-{flags}"
+        source.write_bytes(b"whiteout check")
+        if rename(-100, os.fsencode(source), -100, os.fsencode(destination), flags):
+            raise SystemExit(f"RPM test /tmp ({filesystem}) cannot rename whiteouts: {os.strerror(ctypes.get_errno())}")
+        whiteout = source.lstat()
+        if not stat.S_ISCHR(whiteout.st_mode) or whiteout.st_rdev != 0 or destination.read_bytes() != b"whiteout check":
+            raise SystemExit("RPM test filesystem failed to preserve rename-whiteout semantics")
+print(json.dumps({"uid": uid, "gid": gid, "nofile_before": [soft, hard], "nofile_verified": list(verified),
+                  "test_tmpdir": "/tmp", "test_filesystem": filesystem, "whiteout_flags_verified": [4, 5]}))
 """
 
 

@@ -56,6 +56,9 @@ class GoRpmBuildEnvironmentTests(unittest.TestCase):
         self.assertEqual(evidence["gid"], os.getegid())
         self.assertEqual(evidence["nofile_before"], [1024, 4096])
         self.assertEqual(evidence["nofile_verified"], [4096, 4096])
+        self.assertEqual(evidence["test_tmpdir"], "/tmp")
+        self.assertTrue(evidence["test_filesystem"])
+        self.assertEqual(evidence["whiteout_flags_verified"], [4, 5])
 
     def test_inherited_hard_1024_fails_before_a_package_build(self):
         result = self.probe(1024, 1024)
@@ -272,6 +275,8 @@ if args and args[0].startswith('TMPDIR='):
 with open(os.environ['RPM_PIPELINE_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\\n')
 if args[:2] == ['podman', 'build']:
+    temporary = Path(args[args.index('--volume') + 1].split(':', 1)[0])
+    (temporary / 'temporary-build-file').write_text('private test data')
     if os.environ['RPM_PIPELINE_MODE'] == 'build_failure':
         print('upstream package check failed')
         sys.exit(7)
@@ -319,6 +324,12 @@ else:
         self.assertIn("--cap-add=SYS_ADMIN", command)
         self.assertIn("--device=/dev/null", command)
         self.assertIn("--ulimit=nofile=65536:65536", command)
+        mount = command[command.index("--volume") + 1]
+        directory, destination, options = mount.split(":")
+        self.assertEqual(destination, "/tmp")
+        self.assertEqual(options, "rw,rprivate,Z")
+        self.assertEqual(Path(directory).parent, work / "tmp")
+        self.assertFalse(Path(directory).exists(), "private test files must be removed after export")
         self.assertEqual(command[command.index("--target") + 1], "go-security")
         self.assertNotIn("--privileged", command)
         self.assertFalse(any("secret" in argument for argument in command))
