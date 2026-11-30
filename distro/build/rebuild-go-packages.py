@@ -123,9 +123,13 @@ def signature_ok(output):
 
 
 def validate_compiler(go_version):
-    match = re.fullmatch(r"go(\d+)\.(\d+)\.(\d+)", go_version)
+    # Fedora 44's signed golang-bin 1.26.11-2.fc44 reports this exact experiment
+    # suffix in both GOVERSION and executable build metadata. Keep it intact in
+    # provenance while validating the stable compiler release beneath it.
+    match = re.fullmatch(r"go(\d+)\.(\d+)\.(\d+)(?:-X:nodwarf5)?", go_version)
     if not match or tuple(map(int, match.groups()[:2])) != (1, 26) or int(match[3]) < 11:
-        raise ValueError("A reviewed Fedora Go 1.26 compiler at least 1.26.11 is required; review any new minor branch")
+        raise ValueError("A reviewed Fedora Go 1.26 compiler at least 1.26.11 is required; "
+                         f"review any new minor branch or experiment suffix (observed {go_version!r})")
 
 
 def prepare_keyring(directory):

@@ -314,6 +314,27 @@ class GoPreparationTests(unittest.TestCase):
         self.assertEqual(args.spec.read_text(), ORIGINAL_SPEC)
         self.assertEqual(list(self.sources.iterdir()), [])
 
+    def test_fedora_compiler_experiment_is_accepted_and_preserved_in_provenance(self):
+        args = self.args(dependencies=[])
+        compiler = "go version go1.26.11-X:nodwarf5 linux/arm64"
+        with mock.patch.object(prepare, "run_go", return_value=compiler), \
+                mock.patch.object(prepare, "module_graph", return_value=self.graph()):
+            record = prepare.prepare(args)
+        self.assertEqual(record["go_toolchain"], compiler)
+
+    def test_prerelease_and_unreviewed_compiler_suffixes_do_not_modify_sources(self):
+        args = self.args(dependencies=[])
+        for version in ("1.26.11rc1", "1.26.11-rc1", "1.26.11-X:other",
+                        "1.26.11-X:nodwarf5-extra", "1.26.11 trailing-text"):
+            with self.subTest(version=version), \
+                    mock.patch.object(prepare, "run_go", return_value="go version go" + version + " linux/amd64"), \
+                    mock.patch.object(prepare, "module_graph") as graph, \
+                    self.assertRaisesRegex(prepare.PreparationError, "requires Go 1.26.11"):
+                prepare.prepare(args)
+            graph.assert_not_called()
+        self.assertEqual(args.spec.read_text(), ORIGINAL_SPEC)
+        self.assertEqual(list(self.sources.iterdir()), [])
+
     def test_unreviewed_new_minor_does_not_bypass_security_patch_floor(self):
         args = self.args()
         for version in ("1.27.0", "1.27.3", "1.27.4", "1.28.0"):

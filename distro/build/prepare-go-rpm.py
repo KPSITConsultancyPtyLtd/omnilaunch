@@ -405,7 +405,10 @@ def prepare(args) -> dict:
     spec_text = args.spec.read_text()
     source_review = verify_source_review(config, args, root, spec_text)
     compiler = run_go(["version"], root).strip()
-    match = re.search(r"\bgo(\d+\.\d+\.\d+)\b", compiler)
+    # Fedora44's authenticated Go RPM records its reviewed nodwarf5 experiment
+    # in the version token. Retain that exact suffix in provenance, while
+    # rejecting prereleases, unknown experiments and incidental version text.
+    match = re.fullmatch(r"go version go(\d+\.\d+\.\d+)(?:-X:nodwarf5)? [a-z0-9]+/[a-z0-9]+", compiler)
     required = version_key(toolchain)
     if (not match or version_key(match.group(1))[:2] != required[:2]
             or version_key(match.group(1)) < required):

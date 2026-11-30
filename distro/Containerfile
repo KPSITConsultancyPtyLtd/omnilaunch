@@ -17,13 +17,18 @@ RUN bash /tmp/kernel.sh && rm /tmp/kernel.sh
 FROM base AS source
 COPY . /src
 
-# 3. Rebuild the affected Fedora Go and Python RPMs in a separate Fedora 44 build root. Only public
+# 3. Filter just the public RPM build inputs without inheriting the OS/kernel stages.
+# COPY applies the exact context allowlist; a direct host-context RUN bind would not.
+FROM scratch AS rpm-source
+COPY distro/build /src/distro/build
+
+# Rebuild the affected Fedora Go and Python RPMs in a separate Fedora 44 build root. Only public
 # source inputs are mounted here; compilers, module caches and RPM build trees never enter
 # the final OS. The pinned multiarch base is also used by the Fedora 44 ISO worker.
 # build-rpms.sh runs this target with the FUSE device needed by upstream tests, then supplies
 # its outputs as the go-security named context to the normally confined OS build.
 FROM quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1 AS go-security
-RUN --mount=type=bind,from=source,source=/src,target=/src,ro \
+RUN --mount=type=bind,from=rpm-source,source=/src,target=/src,ro \
     bash /src/distro/build/rebuild-go-packages.sh /src /out
 
 # 4. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).

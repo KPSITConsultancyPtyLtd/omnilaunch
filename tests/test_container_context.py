@@ -55,6 +55,7 @@ class ContainerContextTests(unittest.TestCase):
         source = (ROOT / 'distro/Containerfile').read_text()
         copies = [line for line in source.splitlines() if line.startswith('COPY ')]
         self.assertEqual(copies, ['COPY distro/build/kernel.sh /tmp/kernel.sh', 'COPY . /src',
+                                 'COPY distro/build /src/distro/build',
                                  'COPY --from=nvidia /out /tmp/nvidia', 'COPY --from=box64 /out /tmp/box64'])
         self.assertLess(source.index('RUN bash /tmp/kernel.sh'), source.index('FROM base AS source'))
         for stage in ('FROM source AS nvidia', 'FROM source AS box64', 'FROM source\n'):
@@ -66,10 +67,21 @@ class ContainerContextTests(unittest.TestCase):
         self.assertIn('--mount=type=secret,id=mok_key', source)
         self.assertIn('--mount=type=secret,id=mok_cert', source)
         self.assertIn('--mount=type=secret,id=github_token', source)
-        self.assertIn('--mount=type=bind,from=source,source=/src,target=/src,ro', source)
+        self.assertIn('--mount=type=bind,from=rpm-source,source=/src,target=/src,ro', source)
         self.assertIn('--mount=type=bind,from=go-security,source=/out,target=/run/omnilaunch-rpms,ro', source)
         self.assertIn('bash /src/distro/build/rebuild-go-packages.sh /src /out', source)
         self.assertIn('python3 /src/distro/build/rebuild-go-packages.py install --output /run/omnilaunch-rpms', source)
+
+    def test_rpm_inputs_remain_filtered_without_an_os_stage_dependency(self):
+        source = (ROOT / 'distro/Containerfile').read_text()
+        rpm_source = source.split('FROM scratch AS rpm-source\n', 1)[1].split('\nFROM ', 1)[0]
+        self.assertIn('COPY distro/build /src/distro/build', rpm_source)
+        security = source.split(' AS go-security\n', 1)[1].split('\nFROM ', 1)[0]
+        self.assertIn('--mount=type=bind,from=rpm-source,source=/src,target=/src,ro', security)
+        self.assertNotIn('from=source,', security)
+        self.assertNotIn('from=base,', security)
+        self.assertNotIn('type=bind,source=distro/build,', security)
+        self.assertNotIn('type=secret', security)
 
 
 if __name__ == '__main__':

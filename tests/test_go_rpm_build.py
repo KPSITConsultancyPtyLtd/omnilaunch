@@ -25,6 +25,16 @@ class GoRpmSourceTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 build.validate_compiler(version)
 
+    def test_authenticated_fedora_experiment_suffix_preserves_the_compiler_floor(self):
+        build.validate_compiler("go1.26.11-X:nodwarf5")
+        build.validate_compiler("go1.26.12-X:nodwarf5")
+        for version in ("go1.26.10-X:nodwarf5", "go1.27.3-X:nodwarf5", "go1.27.4-X:nodwarf5",
+                        "go1.26.11rc1-X:nodwarf5", "go1.26rc2-X:nodwarf5", "go1.26.11-X:unknown",
+                        "go1.26.11-X:nodwarf5,unknown", "go1.26.11-X:nodwarf5 trailing",
+                        "go1.26.11-X:nodwarf5\n"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                build.validate_compiler(version)
+
     def test_source_pins_require_exact_fedora_signed_locations(self):
         manifest = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")
         for change in (
