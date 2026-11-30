@@ -57,7 +57,7 @@ Step-by-step test guides: **[TESTING-MAC.md](TESTING-MAC.md)** and
 ## Command line
 
 ```bash
-omnilaunch run  <app>                      # run any app (asks to install what it needs)
+omnilaunch run  <app>                      # detect and launch an app; offer required helpers
 omnilaunch run  -y <app>                   # ...installing missing helpers without asking
 omnilaunch info <app>                      # what platform/CPU it was built for, GUI or not
 omnilaunch doctor                          # what's installed, what's missing

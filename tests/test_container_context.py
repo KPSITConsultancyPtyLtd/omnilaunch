@@ -66,6 +66,10 @@ class ContainerContextTests(unittest.TestCase):
         self.assertIn('--mount=type=secret,id=mok_key', source)
         self.assertIn('--mount=type=secret,id=mok_cert', source)
         self.assertIn('--mount=type=secret,id=github_token', source)
+        self.assertIn('--mount=type=bind,from=source,source=/src,target=/src,ro', source)
+        self.assertIn('--mount=type=bind,from=go-security,source=/out,target=/run/omnilaunch-rpms,ro', source)
+        self.assertIn('bash /src/distro/build/rebuild-go-packages.sh /src /out', source)
+        self.assertIn('python3 /src/distro/build/rebuild-go-packages.py install --output /run/omnilaunch-rpms', source)
 
 
 if __name__ == '__main__':

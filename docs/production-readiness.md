@@ -11,13 +11,17 @@ certification, and a booted live desktop does not prove every third-party applic
 | Runtime security | Checksums, HTTPS redirects, archive path/link/device/size limits, content approvals, atomic state, environment and shortcut boundaries |
 | Image validation | Required packages, kernel/module consistency, release verification helpers and launcher behavior |
 | Compatibility | Real Linux and Windows commands, installer/shortcut scenarios, Android APK routing and first-use readiness |
+| Container engines | Skopeo pulls a pinned base; Podman runs it; Buildah commits a fixture and configuration that Podman runs and Skopeo verifies in a private store |
 | Vulnerabilities | Fedora vendor security-advisory gate plus CycloneDX/Trivy reports; fixable high/critical findings in supported components fail the build |
 | Live ISO boot | Actual ISO through UEFI on each architecture; active display manager, OmniLaunch and SELinux enforcing |
 | Authenticity | Exact GitHub workflow identity/issuer, immutable platform digest and production annotation after both architectures pass |
 | Promotion | Both images from one revision/run, anonymous registry access, and protection against a stale build replacing newer main |
 
 Pull requests run image, compatibility, security and live-boot checks with publication disabled. Their
-live images deliberately refuse installation. Main-branch jobs also sign candidates, check release
+live images deliberately refuse installation. If a pull request passes application compatibility but fails
+the container-engine or security check, the job keeps its failed result and still attempts the live-boot
+checks to collect independent diagnostics.
+That continuation does not authorize installation or publication. Main-branch jobs also sign candidates, check release
 installer configuration, sign ISO checksums and promote verified images. Logs, SBOMs, security reports and
 boot diagnostics are Actions artifacts. A cancelled, failed, skipped or expired run is not a passed gate.
 
@@ -27,6 +31,16 @@ signatures do not authorize installed updates.
 
 Trivy does not support Fedora RPM vulnerability detection. The separate DNF security-advisory check
 covers available vendor fixes; it is not a claim that every installed component is free of vulnerabilities.
+
+The security artifact contains the raw OCI report, a mounted-filesystem report, a CycloneDX SBOM,
+installed RPM inventory, image metadata and the vulnerability database timestamp. The mounted scan
+includes RPM-owned Go binaries: package ownership alone does not establish that a bundled dependency
+was fixed. It also records each Go binary's SHA-256 and active paths, resolving OSTree hardlinks by inode.
+Validation rejects an empty RPM inventory or a Go finding lost between the raw and mounted reports.
+All scans use the same downloaded vulnerability database; complete reports retain lower-severity and
+unfixed findings even though the blocking gate selects fixable high/critical findings. See
+[Trivy coverage](https://trivy.dev/docs/latest/guide/coverage/os/) and
+[vulnerability detection](https://trivy.dev/docs/latest/guide/scanner/vulnerability/).
 
 ## Before deploying to users
 
@@ -62,6 +76,43 @@ release acceptance checks. Deploy only after the relevant checks pass for the re
 
 Use scheduled rebuilds for Fedora security updates and review vulnerability reports. Investigate upstream
 blockers; do not remove scanning or add blanket ignores just to make a build green.
+
+The targeted Go RPM rebuilds use signed Fedora 44 source packages, verified dependency checksums and
+the original package specifications. The `.omnilaunch.1` release suffix distinguishes the rebuild while
+allowing a subsequent Fedora package release to replace it. Review each new source pin and dependency
+override; the preparation guard rejects unexpected specification, source or vendor changes. Retain the
+patched source RPMs, original test logs and dependency provenance with the corresponding release.
+These modified binary RPMs are OmniLaunch builds; the original Fedora signature authenticates their
+source package, not the rebuilt binaries. Build provenance records their digests, and the final tested
+OS image is authenticated by the release signature. A different Fedora release or Go compiler branch
+requires a new review of the source set, signing key, patches and build behavior.
+Packages with empty upstream `%check` sections still require the final command and OS integration
+checks; an empty section is not evidence of upstream test coverage. Remove targeted overrides only
+after the replacement Fedora binaries pass the same complete vulnerability scan.
+
+Module-level advisory matches need the corresponding package evidence. For each rebuilt Podman,
+Buildah and Skopeo executable, the package build records its RPM and binary digests, Go build metadata
+and complete imported package list. It reproduces that list from the prepared vendor tree using the
+binary's compiler, target architecture, CGO setting and build tags, with network resolution disabled.
+The build rejects imports of Docker daemon/plugin packages and the legacy distribution registry
+client/proxy packages associated with the reviewed advisories. It also rejects the deprecated
+`golang.org/x/crypto/openpgp` implementation. This evidence accompanies the original scanner reports;
+it does not remove findings or create scanner exclusions. Any dependency change that introduces one
+of those package trees requires a new security review and fix before the build can proceed.
+
+The OpenPGP changes follow the maintained implementations adopted by
+[containers/image](https://github.com/podman-container-tools/container-libs/commit/28e221c06d2812cab734c44b1adf675809c2a10f)
+and [ocicrypt](https://github.com/containers/ocicrypt/commit/6a2a20bcf291d891da0e987e53d1ac7c133268a6).
+The Go verification fallback now rejects legacy V3 signature packets, matching upstream behavior;
+do not restore the unsafe parser to accept those signatures.
+
+Cosign source, Go SDK and dependency inputs are independently pinned and checked. The image's
+`/usr/share/omnilaunch-os/cosign-security-rebuild.json` and `go-security-rebuilds.json` record the
+installed rebuilds. The final OCI conversion compares the full active filesystem and image configuration
+against its input, while retaining an empty `/sysroot`. It follows
+[Chunkah's supported bootc conversion](https://github.com/coreos/chunkah#compatibility-with-bootable-bootc-images).
+Container-runtime SELinux labels are regenerated from the image policy by bootc, as described in
+[bootc's image requirements](https://bootc.dev/bootc/bootc-compatible-images.7.html#selinux).
 
 Repository rules should require passing tests, image validation and human review before merge. These are
 administrative settings, not properties a source patch can enforce. Review changes to `trust.json`, the

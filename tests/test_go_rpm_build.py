@@ -1,0 +1,268 @@
+"""Behavioral guards for source authentication, build failures and RPM upgrade selection."""
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE_SPEC = importlib.util.spec_from_file_location("go_rpm_build", ROOT / "distro/build/rebuild-go-packages.py")
+build = importlib.util.module_from_spec(MODULE_SPEC)
+MODULE_SPEC.loader.exec_module(build)
+
+
+class GoRpmSourceTests(unittest.TestCase):
+    def test_vulnerable_newer_minor_compiler_is_not_accepted_by_numeric_floor(self):
+        build.validate_compiler("go1.26.11")
+        build.validate_compiler("go1.26.12")
+        for version in ("go1.26.10", "go1.27.3", "go1.27.4", "go1.28.0", "go1.26rc2"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                build.validate_compiler(version)
+
+    def test_source_pins_require_exact_fedora_signed_locations(self):
+        manifest = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")
+        for change in (
+            lambda data: data["packages"][0].update(url=data["packages"][0]["url"].replace("https:", "http:")),
+            lambda data: data["packages"][0].update(url=data["packages"][0]["url"].replace("kojipkgs.fedoraproject.org", "example.com")),
+            lambda data: data["packages"][0].update(sha256=""),
+            lambda data: data["packages"][0].update(size=0),
+            lambda data: data["packages"][0].update(size=2**40),
+            lambda data: data["packages"].pop(),
+            lambda data: data.update(fedora_key_fingerprint="0" * 40),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                data = copy.deepcopy(manifest)
+                change(data)
+                path = Path(temporary) / "manifest.json"
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    build.read_sources(path)
+
+    def test_only_valid_signed_rpms_pass_signature_output_check(self):
+        self.assertTrue(build.signature_ok("Header V4 RSA/SHA256 Signature, key ID 6d9f90a6: OK\nPayload SHA256 digest: OK"))
+        for output in ("Header SHA256 digest: OK\nPayload SHA256 digest: OK", "Signature, key ID 6d9f90a6: NOKEY",
+                       "Signature: BAD\nPayload digest: OK", "Signature: OK\nHeader digest: NOT OK"):
+            with self.subTest(output=output):
+                self.assertFalse(build.signature_ok(output))
+
+    def test_source_metadata_must_match_authenticated_pin(self):
+        expected = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"][0]
+        actual = {**expected, "source": "1"}
+        build.verify_source_metadata(actual, expected)
+        for change in ({"epoch": "100"}, {"version": "99"}, {"source": "(none)"}, {"name": "different"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                build.verify_source_metadata({**actual, **change}, expected)
+
+    def test_failed_source_signature_never_reaches_rpm_metadata(self):
+        package = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"][0]
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.rpm"
+            with source.open("wb") as stream:
+                stream.truncate(package["size"])
+            with patch.object(build, "run", side_effect=[subprocess.CompletedProcess([], 0),
+                                                   subprocess.CalledProcessError(1, ["rpmkeys"])]), \
+                    patch.object(build, "digest", return_value=package["sha256"]), \
+                    patch.object(build, "rpm_metadata") as metadata:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build.download_source(package, source, Path("isolated-keyring"))
+                metadata.assert_not_called()
+
+
+class GoRpmBuildTests(unittest.TestCase):
+    def test_dynamic_buildrequires_are_installed_and_original_check_build_retries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "SRPMS").mkdir()
+            spec = root / "package.spec"
+            attempts = []
+
+            def attempt(argv, **kwargs):
+                attempts.append(argv)
+                if len(attempts) == 1:
+                    (root / "SRPMS/package.buildreqs.nosrc.rpm").touch()
+                    return subprocess.CompletedProcess(argv, 11)
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch.object(build, "run", side_effect=attempt), patch.object(build, "build_dependencies") as deps:
+                build.rpm_build(spec, root, root)
+            self.assertEqual(len(attempts), 2)
+            self.assertTrue(all("-ba" in command and "--nocheck" not in command for command in attempts))
+            deps.assert_called_once_with(root / "SRPMS/package.buildreqs.nosrc.rpm", root, source_rpm=True)
+
+    def test_upstream_check_failure_is_not_retried_or_suppressed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "SRPMS").mkdir()
+            with patch.object(build, "run", return_value=subprocess.CompletedProcess([], 1)) as run, \
+                    patch.object(build, "build_dependencies") as deps, self.assertRaisesRegex(RuntimeError, "build/check failed"):
+                build.rpm_build(root / "package.spec", root, root)
+            self.assertEqual(run.call_count, 1)
+            deps.assert_not_called()
+
+
+class GoRpmInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "rpms").mkdir()
+        sources = build.read_sources(ROOT / "distro/build/go-srpm-sources.json")["packages"]
+        self.provenance = {"schema": 1, "fedora": 44, "packages": []}
+        self.metadata = {}
+        for source in sources:
+            release = source["release"] + build.RELEASE_SUFFIX
+            filename = f'{source["name"]}-{source["version"]}-{release}.x86_64.rpm'
+            path = self.root / "rpms" / filename
+            path.write_bytes(b"independently checked package payload " + source["name"].encode())
+            metadata = {key: source[key] for key in ("name", "epoch", "version")}
+            metadata.update(release=release, arch="x86_64", source="(none)",
+                            sourcerpm=f'{source["name"]}-{source["version"]}-{release}.src.rpm')
+            self.metadata[filename] = metadata
+            self.provenance["packages"].append({"source": source, "rpms": [
+                {**metadata, "filename": filename, "sha256": build.digest(path)}]})
+
+    def select(self, version_result):
+        with patch.object(build, "rpm_metadata", side_effect=lambda path: self.metadata[path.name]), \
+                patch.object(build, "run", return_value=version_result):
+            # Return positive when candidate should replace the installed package, mirroring
+            # the package manager callback boundary; real RPM ordering is exercised in Fedora.
+            return build.select_rpms(self.root, self.provenance, self.comparison)
+
+    def test_newer_official_rpm_is_not_downgraded(self):
+        self.comparison = lambda candidate, current: -1
+        result = self.select(subprocess.CompletedProcess([], 0, stdout="0\t99.0\t1.fc44\n"))
+        self.assertEqual(result, [])
+
+    def test_reviewed_rebuild_upgrades_older_installed_package(self):
+        self.comparison = lambda candidate, current: 1
+        result = self.select(subprocess.CompletedProcess([], 0, stdout="0\t0.1\t1.fc44\n"))
+        self.assertEqual({binary["name"] for _, binary in result}, build.PACKAGES)
+
+    def test_packages_not_installed_are_not_added(self):
+        self.comparison = lambda candidate, current: 1
+        self.assertEqual(self.select(subprocess.CompletedProcess([], 1, stdout="not installed")), [])
+
+    def test_modified_rpm_is_rejected_before_transaction_selection(self):
+        self.comparison = lambda candidate, current: 1
+        first = self.provenance["packages"][0]["rpms"][0]
+        (self.root / "rpms" / first["filename"]).write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.select(subprocess.CompletedProcess([], 0, stdout="0\t0.1\t1.fc44\n"))
+
+    def test_changed_source_identity_or_missing_primary_is_rejected(self):
+        self.comparison = lambda candidate, current: 1
+        self.provenance["packages"][0]["rpms"][0]["sourcerpm"] = "different.src.rpm"
+        with self.assertRaisesRegex(ValueError, "reviewed Fedora source"):
+            self.select(subprocess.CompletedProcess([], 0, stdout="0\t0.1\t1.fc44\n"))
+        self.provenance["packages"][0]["rpms"] = []
+        with self.assertRaisesRegex(ValueError, "primary package"):
+            self.select(subprocess.CompletedProcess([], 0, stdout="0\t0.1\t1.fc44\n"))
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires a POSIX shell")
+class GoRpmPipelineTests(unittest.TestCase):
+    def pipeline(self, mode):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        work = root / "work"
+        (work / "tmp").mkdir(parents=True)
+        script = root / "build-rpms.sh"
+        # A real character device satisfies the host precondition without claiming that this
+        # test exercises FUSE. Only Podman orchestration/failure handling is mocked here.
+        script.write_text((ROOT / "distro/ci/build-rpms.sh").read_text().replace("/dev/fuse", "/dev/null"))
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        sudo = fake_bin / "sudo"
+        sudo.write_text("""#!/usr/bin/env python3
+import json, os
+from pathlib import Path
+import shutil, sys
+args = sys.argv[1:]
+if args and args[0].startswith('TMPDIR='):
+    args.pop(0)
+with open(os.environ['RPM_PIPELINE_LOG'], 'a') as stream:
+    stream.write(json.dumps(args) + '\\n')
+if args[:2] == ['podman', 'build']:
+    if os.environ['RPM_PIPELINE_MODE'] == 'build_failure':
+        print('upstream package check failed')
+        sys.exit(7)
+    Path(args[args.index('--iidfile') + 1]).write_text('sha256:' + 'a' * 64)
+    sys.exit(0)
+if args[:2] == ['podman', 'create']:
+    print('mock-build-container')
+elif args[:2] == ['podman', 'cp']:
+    target = Path(args[-1])
+    for name in ['sources', 'logs', 'rpms', 'cosign']:
+        (target / name).mkdir(parents=True)
+    packages = []
+    for name in ['gocryptfs', 'ipp-usb', 'toolbox', 'skopeo', 'buildah', 'podman']:
+        filename = name + '-rebuilt.src.rpm'
+        (target / 'sources' / filename).write_text('source artifact')
+        packages.append({'source': {'name': name}, 'rebuilt_source': {'filename': filename}})
+    for name in ['cosign', 'provenance.json', 'cosign-source.zip', 'LICENSE', 'GO-LICENSE']:
+        (target / 'cosign' / name).write_text('cosign artifact')
+    if os.environ['RPM_PIPELINE_MODE'] != 'missing_provenance':
+        (target / 'provenance.json').write_text(json.dumps({'schema': 1, 'fedora': 44, 'packages': packages}))
+elif args[:2] in (['podman', 'rm'], ['podman', 'rmi']) or args[0] == 'chown':
+    pass
+elif args[0] == 'cat':
+    print(Path(args[1]).read_text())
+elif args[0] == 'mv':
+    shutil.move(args[-2], args[-1])
+elif args[0] == 'rm':
+    shutil.rmtree(args[-1])
+else:
+    raise SystemExit('unexpected mocked command: ' + repr(args))
+""")
+        sudo.chmod(0o755)
+        log = root / "commands.jsonl"
+        env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
+                   RPM_PIPELINE_LOG=str(log), RPM_PIPELINE_MODE=mode)
+        result = subprocess.run(["bash", str(script), str(work)], env=env, capture_output=True, text=True)
+        commands = [json.loads(line) for line in log.read_text().splitlines()]
+        return result, commands, work
+
+    def test_tested_artifacts_are_exported_from_scoped_build(self):
+        result, commands, work = self.pipeline("success")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = next(command for command in commands if command[:2] == ["podman", "build"])
+        self.assertIn("--cap-add=SYS_ADMIN", command)
+        self.assertIn("--device=/dev/null", command)
+        self.assertEqual(command[command.index("--target") + 1], "go-security")
+        self.assertNotIn("--privileged", command)
+        self.assertFalse(any("secret" in argument for argument in command))
+        create = next(command for command in commands if command[:2] == ["podman", "create"])
+        self.assertIn("sha256:" + "a" * 64, create)
+        removal = next(command for command in commands if command[:2] == ["podman", "rmi"])
+        self.assertIn("--no-prune", removal)
+        self.assertEqual(removal[-1], command[command.index("-t") + 1])
+        self.assertTrue((work / "go-security/out/provenance.json").is_file())
+        self.assertEqual({path.name for path in (work / "tmp").iterdir()}, {"rpm-build-evidence"})
+        self.assertTrue((work / "tmp/rpm-build-evidence/build.log").is_file())
+
+    def test_upstream_build_failure_cannot_export_an_rpm_context(self):
+        result, commands, work = self.pipeline("build_failure")
+        self.assertEqual(result.returncode, 7)
+        self.assertFalse(any(command[:2] == ["podman", "create"] for command in commands))
+        self.assertFalse((work / "go-security").exists())
+        self.assertEqual({path.name for path in (work / "tmp").iterdir()}, {"rpm-build-evidence"})
+        self.assertTrue((work / "tmp/rpm-build-evidence/build.log").is_file())
+        self.assertIn("upstream package check failed", (work / "tmp/rpm-build-evidence/build.log").read_text())
+
+    def test_incomplete_artifact_export_is_rejected(self):
+        result, commands, work = self.pipeline("missing_provenance")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(command[0] == "mv" for command in commands))
+        self.assertFalse((work / "go-security").exists())
+        self.assertEqual({path.name for path in (work / "tmp").iterdir()}, {"rpm-build-evidence"})
+
+
+if __name__ == "__main__":
+    unittest.main()

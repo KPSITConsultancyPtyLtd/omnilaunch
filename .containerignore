@@ -30,6 +30,12 @@
 !distro/build/compat-test.sh
 !distro/build/defaults.list
 !distro/build/drivers.sh
+!distro/build/go-gocryptfs-format.patch
+!distro/build/go-image-openpgp.patch
+!distro/build/go-podman-runtime-spec.patch
+!distro/build/go-storage-securejoin.patch
+!distro/build/go-remediation.json
+!distro/build/go-srpm-sources.json
 !distro/build/install-cosign.sh
 !distro/build/install-layer.sh
 !distro/build/kernel.sh
@@ -40,6 +46,11 @@
 !distro/build/omnilaunch-os-verify-image
 !distro/build/omnilaunch-os-verify-updates
 !distro/build/omnilaunch-os-welcome
+!distro/build/prepare-go-rpm.py
+!distro/build/rebuild-cosign.py
+!distro/build/rebuild-go-packages.py
+!distro/build/record-go-dependencies.py
+!distro/build/rebuild-go-packages.sh
 !distro/build/rpmfusion.sh
 !distro/build/set-defaults.py
 !distro/build/verify-module-signature.py

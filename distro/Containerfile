@@ -1,6 +1,9 @@
 # OmniLaunch OS: Fedora Kinoite (KDE) with everything OmniLaunch needs, as a bootable container.
 # Builds for x86_64 and aarch64. Run from the repository root:
-#   sudo podman build -t localhost/omnilaunch-os -f distro/Containerfile .
+#   work=$(mktemp -d)
+#   mkdir "$work/tmp"
+#   bash distro/ci/build-rpms.sh "$work"
+#   sudo podman build --build-context go-security="$work/go-security" -t localhost/omnilaunch-os -f distro/Containerfile .
 ARG FEDORA=44
 
 # 1. The newest Fedora kernel and all firmware.
@@ -14,18 +17,27 @@ RUN bash /tmp/kernel.sh && rm /tmp/kernel.sh
 FROM base AS source
 COPY . /src
 
-# 3. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).
+# 3. Rebuild the affected Fedora Go RPMs in a separate Fedora 44 build root. Only public
+# source inputs are mounted here; compilers, module caches and RPM build trees never enter
+# the final OS. The pinned multiarch base is also used by the Fedora 44 ISO worker.
+# build-rpms.sh runs this target with the FUSE device needed by upstream tests, then supplies
+# its outputs as the go-security named context to the normally confined OS build.
+FROM quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1 AS go-security
+RUN --mount=type=bind,from=source,source=/src,target=/src,ro \
+    bash /src/distro/build/rebuild-go-packages.sh /src /out
+
+# 4. NVIDIA's open driver, built for exactly that kernel in a throwaway stage (x86_64 only).
 FROM source AS nvidia
 RUN --mount=type=secret,id=mok_key --mount=type=secret,id=mok_cert bash /src/distro/build/nvidia-kmod.sh
 
-# 4. Box64, the newest release, built for ARM in a throwaway stage (ARM only; empty elsewhere).
+# 5. Box64, the newest release, built for ARM in a throwaway stage (ARM only; empty elsewhere).
 FROM source AS box64
 RUN --mount=type=secret,id=github_token export GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && bash /src/distro/build/box64.sh /src
 
-# 5. OmniLaunch OS. Source files are removed after the installed copy has been validated.
+# 6. OmniLaunch OS. Source files are removed after the installed copy has been validated.
 FROM source
 LABEL org.opencontainers.image.title="OmniLaunch OS" \
-      org.opencontainers.image.description="Linux that opens apps from every system: Windows, Android and Linux" \
+      org.opencontainers.image.description="Linux desktop with integrated Windows, Android and Linux application launching" \
       org.opencontainers.image.source="https://github.com/KPSITConsultancyPtyLtd/omnilaunch" \
       containers.bootc="1"
 
@@ -34,9 +46,12 @@ COPY --from=box64 /out /tmp/box64
 
 # The GitHub token (optional) only avoids GitHub's download rate limit when finding release builds.
 RUN --mount=type=secret,id=github_token \
+    --mount=type=bind,from=go-security,source=/out,target=/run/omnilaunch-rpms,ro \
     export GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" && \
     bash /src/distro/build/drivers.sh && \
     bash /src/distro/build/install-layer.sh --image /src && \
+    python3 /src/distro/build/rebuild-go-packages.py install --output /run/omnilaunch-rpms && \
+    python3 /src/distro/build/rebuild-cosign.py install --output /run/omnilaunch-rpms/cosign && \
     rm -rf /src /tmp/nvidia /tmp/box64
 
 RUN bootc container lint

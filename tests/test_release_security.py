@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ verify = module_from_script("release_verify", "distro/build/omnilaunch-os-verify
 metadata = module_from_script("release_metadata", "distro/ci/release-metadata.py")
 scan = module_from_script("release_scan", "distro/ci/check-scan.py")
 provenance = module_from_script("scan_provenance", "distro/ci/scan-provenance.py")
+rechunk = module_from_script("check_rechunk", "distro/ci/check-rechunk.py")
 
 
 class ImageVerificationTests(unittest.TestCase):
@@ -228,6 +230,81 @@ class ScanCoverageTests(unittest.TestCase):
             provenance.collect(report, Path(directory), lambda args: "pkg\t0:1-1\tx86_64\tFedora\n")
 
 
+@unittest.skipUnless(hasattr(os, "listxattr"), "Linux filesystem metadata")
+class RechunkEquivalenceTests(unittest.TestCase):
+    def setUp(self):
+        self.source_config = {"Os": "linux", "Architecture": "arm64", "Config": {
+            "Cmd": ["/usr/bin/bash"], "Env": ["PATH=/usr/bin"], "Labels": {
+                "containers.bootc": "1", "org.opencontainers.image.revision": "a" * 40,
+                "ostree.commit": "old-commit", "ostree.final-diffid": "old-diff"}},
+            "Annotations": {"org.example.source": "preserved"}}
+        self.result_config = json.loads(json.dumps(self.source_config))
+        for label in rechunk.REMOVED_LABELS:
+            self.result_config["Config"]["Labels"].pop(label)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.source = Path(self.temp.name) / "source"
+        self.result = Path(self.temp.name) / "result"
+        for relative, content in (("usr/bin/tool", b"active executable"),
+                                  ("etc/selinux/targeted/policy/policy.33", b"OS policy"),
+                                  ("usr/share/omnilaunch-os/go-provenance.json", b'{"sources":"pinned"}')):
+            path = self.source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        (self.source / "usr/bin/tool").chmod(0o755)
+        (self.source / "sysroot").mkdir()
+        shutil.copytree(self.source, self.result)
+        (self.source / "sysroot/old-object").write_bytes(b"obsolete original object")
+
+    def test_only_obsolete_labels_and_sysroot_contents_are_removed(self):
+        rechunk.validate_config(self.source_config, self.result_config)
+        evidence = rechunk.validate_trees(self.source, self.result)
+        self.assertGreater(evidence["entries"], 5)
+        self.assertEqual(len(evidence["activeTreeSha256"]), 64)
+        self.assertTrue((self.source / "sysroot/old-object").is_file())
+
+    def test_platform_and_complete_config_cannot_be_lost(self):
+        self.result_config["Architecture"] = "amd64"
+        with self.assertRaisesRegex(ValueError, "platform"):
+            rechunk.validate_config(self.source_config, self.result_config)
+        self.result_config["Architecture"] = "arm64"
+        self.source_config["Config"]["Healthcheck"] = {"Test": ["CMD", "health"]}
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            rechunk.validate_config(self.source_config, self.result_config)
+
+    def test_selinux_policy_and_runtime_provenance_are_preserved(self):
+        for relative in ("etc/selinux/targeted/policy/policy.33",
+                         "usr/share/omnilaunch-os/go-provenance.json"):
+            path = self.result / relative
+            original = path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.subTest(relative=relative), self.assertRaisesRegex(ValueError, "Active OS"):
+                rechunk.validate_trees(self.source, self.result)
+            path.write_bytes(original)
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable permissions")
+    def test_permission_changes_are_rejected(self):
+        (self.result / "usr/bin/tool").chmod(0o4755)
+        with self.assertRaisesRegex(ValueError, "Active OS"):
+            rechunk.validate_trees(self.source, self.result)
+
+    @unittest.skipUnless(hasattr(os, "setxattr"), "extended attributes")
+    def test_extended_attribute_changes_are_rejected(self):
+        os.setxattr(self.source / "usr/bin/tool", "user.audit", b"original")
+        os.setxattr(self.result / "usr/bin/tool", "user.audit", b"changed")
+        with self.assertRaisesRegex(ValueError, "Active OS"):
+            rechunk.validate_trees(self.source, self.result)
+
+    def test_export_cannot_keep_old_objects_or_prune_neighbor_paths(self):
+        (self.result / "sysroot/old-object").write_bytes(b"obsolete")
+        with self.assertRaisesRegex(ValueError, "empty /sysroot"):
+            rechunk.validate_trees(self.source, self.result)
+        (self.result / "sysroot/old-object").unlink()
+        (self.source / "sysroot-other").write_bytes(b"active data")
+        with self.assertRaisesRegex(ValueError, "Active OS"):
+            rechunk.validate_trees(self.source, self.result)
+
+
 @unittest.skipIf(os.name == "nt", "bash availability")
 class VendorAdvisoryGateTests(unittest.TestCase):
     def check_status(self, code):
@@ -312,17 +389,86 @@ class ReleaseContractTests(unittest.TestCase):
                         release.index("Publish an immutable candidate"))
         self.assertIn("    needs: build", publish)
 
+    def test_all_release_signing_uses_the_tested_rebuilt_verifier(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        review = workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0]
+        release = workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        publish = workflow.split("\n  publish:\n", 1)[1]
+        self.assertNotIn("install-cosign.sh", workflow)
+        self.assertNotIn("signature-verifier-x86_64", review)
+        self.assertIn('rebuild-cosign.py install --output "$WORK/go-security/out/cosign"', release)
+        self.assertLess(release.index("rebuild-cosign.py install"), release.index("cosign sign --yes"))
+        handoff = release.split("- name: Hand off the tested signature verifier for promotion", 1)[1]
+        self.assertIn("github.ref == 'refs/heads/main'", handoff)
+        self.assertIn("github.event_name != 'pull_request'", handoff)
+        self.assertIn("matrix.arch == 'x86_64'", handoff)
+        self.assertIn("name: signature-verifier-x86_64", handoff)
+        self.assertIn("if-no-files-found: error", handoff)
+        self.assertLess(release.index("bash distro/ci/boot-iso.sh"),
+                        release.index("Hand off the tested signature verifier"))
+        download = publish.split("- name: Download the tested signature verifier from this workflow run", 1)[1].split("- name:", 1)[0]
+        self.assertIn("name: signature-verifier-x86_64", download)
+        # No cross-run or cross-repository artifact selection is permitted here.
+        self.assertNotIn("run-id:", download)
+        self.assertNotIn("repository:", download)
+        self.assertIn('rebuild-cosign.py install --output "$RUNNER_TEMP/signature-verifier"', publish)
+        self.assertLess(publish.index("rebuild-cosign.py install"), publish.index("cosign verify"))
+
     def test_only_pr_boot_diagnostics_continue_after_failed_security_gate(self):
         workflow = (ROOT / ".github/workflows/distro.yml").read_text()
         review = workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0]
         release = workflow.split("\n  build:\n", 1)[1]
         self.assertNotIn("continue-on-error", workflow)
         self.assertIn("!cancelled() && steps.compatibility.outcome == 'success'", review)
+        self.assertIn("steps.engines.outcome == 'success' || (github.event_name == 'pull_request' && steps.engines.outcome == 'failure')", review)
         self.assertIn("steps.security.outcome == 'success' || (github.event_name == 'pull_request' && steps.security.outcome == 'failure')", review)
         self.assertIn("!cancelled() && steps.validation_live.outcome == 'success'", review)
         self.assertIn("!cancelled() && steps.validation_iso.outcome == 'success'", review)
         self.assertNotIn("steps.security.outcome", release)
+        self.assertNotIn("steps.engines.outcome", release)
         self.assertNotIn("!cancelled()", release)
+
+    def test_engine_integration_is_isolated_and_blocks_both_architecture_releases(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        jobs = (workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0],
+                workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0])
+        for job in jobs:
+            self.assertIn("arch: x86_64", job)
+            self.assertIn("arch: aarch64", job)
+            self.assertLess(job.index("bash /src/distro/build/compat-test.sh"),
+                            job.index("/check-container-engines.sh"))
+            self.assertLess(job.index("/check-container-engines.sh"),
+                            job.index("bash distro/ci/scan-image.sh"))
+            engine_step = job.split("- name: Exercise the rebuilt container engines together", 1)[1].split("- name:", 1)[0]
+            self.assertIn("timeout-minutes: 20", engine_step)
+            self.assertIn("set -euo pipefail", engine_step)
+            self.assertIn("--rm --privileged", engine_step)
+            self.assertIn("--memory=2g --pids-limit=1024", engine_step)
+            self.assertIn("container-engines.log", engine_step)
+            self.assertNotIn("secrets.", engine_step)
+            self.assertNotIn("github-token", engine_step)
+            self.assertEqual(engine_step.count("-v "), 1)
+            self.assertIn("check-container-engines.sh:ro", engine_step)
+        engine = (ROOT / "distro/ci/check-container-engines.sh").read_text()
+        self.assertIn("--cgroups=disabled", engine)
+        self.assertIn('driver = "vfs"', engine)
+        self.assertIn("quay.io/fedora/fedora@sha256:", engine)
+        self.assertIn('cmp "$work/fixture" "$work/derived.actual"', engine)
+        self.assertIn('"containers-storage:$derived_tag"', engine)
+        self.assertIn("OMNILAUNCH_CONTAINER_ENGINES_OK", engine)
+        self.assertNotIn("setenforce", engine)
+
+    def test_rebuilt_outputs_and_reencapsulated_image_pass_every_gate(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        jobs = (workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0],
+                workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0])
+        for job in jobs:
+            self.assertLess(job.index("bash distro/ci/build-rpms.sh"), job.index("--build-context"))
+            self.assertIn('--build-context "go-security=$WORK/go-security"', job)
+            self.assertLess(job.index("bash distro/ci/rechunk-image.sh"), job.index("bash /check.sh"))
+            self.assertLess(job.index("bash distro/ci/rechunk-image.sh"), job.index("bash distro/ci/scan-image.sh"))
+            self.assertIn("go-security/out/sources", job)
+            self.assertIn("go-security/out/provenance.json", job)
 
     def test_squashfs_captures_labeled_files_with_preserved_owners(self):
         assemble = (ROOT / "distro/ci/assemble-iso.sh").read_text()

@@ -147,7 +147,7 @@ Standalone Cosign performs verification because native containers/image Fulcio c
 the GitHub URI certificate identity. After verification, the installer imports the **verified immutable
 digest** using `ostreecontainer --no-signature-verification`. That transport flag follows the mandatory
 `%pre --erroronfail` Cosign check; never remove that check or replace the digest with a tag. See
-[containers/image](https://github.com/containers/image/blob/main/signature/fulcio_cert.go) and
+[containers/image](https://github.com/podman-container-tools/container-libs/blob/main/image/signature/fulcio_cert.go) and
 [bootc documentation](https://bootc-dev.github.io/bootc/).
 
 Release stages:
@@ -156,7 +156,8 @@ Release stages:
    Windows/Linux/Android application scenarios.
 2. Require current Fedora security advisories to be applied. Produce SBOMs and vulnerability reports;
    fixable high/critical findings in Trivy-supported components fail the build. Trivy does not provide
-   Fedora RPM vulnerability coverage, so the vendor advisory gate is separate.
+   Fedora RPM vulnerability coverage, so the vendor advisory gate is separate. Mounted-filesystem scans
+   include RPM-owned Go binaries and preserve raw OCI findings, package inventory and binary provenance.
 3. Publish immutable candidate digests and sign them with a candidate annotation.
 4. Build each ISO from that exact digest and boot the actual ISO through UEFI. Guest health requires
    the display manager, OmniLaunch and **SELinux enforcing**.
@@ -165,11 +166,54 @@ Release stages:
 
 Review jobs use read-only permissions and no module-signing secrets. They boot a local validation ISO
 whose installer is disabled, and retain logs rather than publishing an installer. KVM is used when
-available; CPU emulation otherwise runs the boot gate rather than silently skipping it.
+available; CPU emulation otherwise runs the boot gate rather than silently skipping it. A failed review
+container-engine or security gate remains failed while independent diagnostics continue; main release jobs stop
+before publication when security validation fails.
 
 Actions, Cosign, Trivy, Titanoboa and the ISO-builder image use pinned commits/versions/digests. Fedora
 updates remain intentional inputs to weekly security rebuilds. Hardware certification is separate from
 CI: see [production acceptance](../docs/production-readiness.md).
+
+## Build and inspect an image locally
+
+Use a disposable native Linux build host for the target architecture, with Podman, Skopeo, Python 3,
+curl, sudo and enough free disk space for the source RPMs, build tools and multiple OS image copies.
+The package test stage requires `/dev/fuse`; it runs Fedora's original checks as an unprivileged build
+user, with FUSE mounting permitted only in that separate build invocation. Signing keys are not used
+there. The final OS build consumes the resulting packages through a read-only additional context.
+
+From the repository root:
+
+```sh
+work=$(mktemp -d /var/tmp/omnilaunch-build.XXXXXX)
+mkdir "$work/tmp"
+bash distro/ci/build-rpms.sh "$work"
+sudo podman build --build-context "go-security=$work/go-security" \
+    -t localhost/omnilaunch-os:latest -f distro/Containerfile .
+bash distro/ci/rechunk-image.sh localhost/omnilaunch-os:latest "$work" "$work/rechunk"
+sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" \
+    localhost/omnilaunch-os:latest bash /check.sh
+bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$work/security"
+```
+
+The reviewed source package versions and dependency security floors are in
+[`build/go-srpm-sources.json`](build/go-srpm-sources.json) and
+[`build/go-remediation.json`](build/go-remediation.json). Each source RPM must match its SHA-256,
+Fedora signature and expected version. The build preserves Fedora packaging, service integration and
+available upstream checks; new Fedora versions retain normal RPM upgrade precedence. The source
+artifacts include the patched SRPMs, specs, dependency records and logs. Cosign is rebuilt from its
+checksum-verified upstream module with the patched Go compiler and its verification unit tests.
+
+The final conversion uses the signed, pinned upstream Chunkah builder to export the merged active
+filesystem as plain bootc OCI. It checks active file bytes, modes, ownership, relevant extended
+attributes and image configuration before accepting the result. This prevents replaced executables
+from remaining in an inherited OSTree object store. Bootc derives SELinux labels from the retained
+policy during installation; live ISO assembly explicitly relabels and tests enforcing mode. See
+[Chunkah's bootc conversion](https://github.com/coreos/chunkah#compatibility-with-bootable-bootc-images)
+and [bootc's SELinux requirements](https://bootc.dev/bootc/bootc-compatible-images.7.html#selinux).
+
+These commands produce a local image and reports. Release publication additionally requires the
+workflow's compatibility, signing, both-architecture ISO boot and promotion gates described above.
 
 ## Security boundaries
 
@@ -178,5 +222,7 @@ container runner shares the user's home for Windows file integration. Reduced co
 not remove those permissions; only run trusted applications.
 
 Helper downloads require publisher checksums and validated archive extraction. Fedora/RPM Fusion
-packages are signature-checked. The firewall limits unsolicited inbound connections while allowing the
+downloads are signature-checked. Modified RPMs are OmniLaunch builds derived from those verified
+sources, with recorded patch and output digests; the release signature authenticates the final OS image.
+The firewall limits unsolicited inbound connections while allowing the
 configured desktop-sharing services. Never include signing keys or credentials in bug reports or logs.

@@ -212,8 +212,7 @@ command -v update-desktop-database >/dev/null && update-desktop-database -q /usr
 
 # ---------------------------------------------------------------- image only
 if $IMAGE; then
-    dnf -y install skopeo
-    bash "$SRC/distro/build/install-cosign.sh"
+    dnf -y install skopeo buildah gocryptfs toolbox python3-rpm
     log "Branding"
     sed -i \
         -e 's/^NAME=.*/NAME="OmniLaunch OS"/' \
