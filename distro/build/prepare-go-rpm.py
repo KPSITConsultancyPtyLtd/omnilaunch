@@ -366,7 +366,11 @@ def patch_spec(text: str, package: str, release: str, toolchain: str, module: st
     marker = matches[0]
     toolchain_version = version_key(toolchain)
     next_branch = f"{toolchain_version[0]}.{toolchain_version[1] + 1}"
-    headers = [f"Release: {release}.omnilaunch.1", f"BuildRequires: golang >= {toolchain}",
+    text = text[:marker.start()] + f"Release: {release}.omnilaunch.1" + text[marker.end():]
+    preamble_end = SECTION.search(text)
+    if not preamble_end or preamble_end.group() != "%description":
+        raise PreparationError("Cannot determine the end of the original main RPM preamble")
+    headers = [f"BuildRequires: golang >= {toolchain}",
                f"BuildRequires: golang < {next_branch}",
                f"Source992: omnilaunch-{package}-remediation.json"]
     if overlay or tag_main or backports:
@@ -378,7 +382,10 @@ def patch_spec(text: str, package: str, release: str, toolchain: str, module: st
     if backports:
         headers.append("BuildRequires: patch")
         headers.extend(f"Source{993 + index}: {backport['file']}" for index, backport in enumerate(backports))
-    text = text[:marker.start()] + "\n".join(headers) + text[marker.end():]
+    # RPM advances implicit Source numbering past the highest explicit number.
+    # Append our reserved numbers after all original preamble sources, so a
+    # Source: below Release keeps its original SOURCE0/SOURCE1 identity.
+    text = text[:preamble_end.start()] + "\n".join(headers) + "\n\n" + text[preamble_end.start():]
     if overlay or tag_main or backports:
         prep = re.search(r"^%prep\s*$", text, re.M)
         if not prep:

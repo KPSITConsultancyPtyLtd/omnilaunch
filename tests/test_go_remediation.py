@@ -134,6 +134,80 @@ class GoPreparationTests(unittest.TestCase):
         self.assertEqual(patched[patched.index("%generate_buildrequires"):],
                          ORIGINAL_SPEC[ORIGINAL_SPEC.index("%generate_buildrequires"):])
 
+    def test_reserved_sources_follow_original_implicit_source_numbers(self):
+        original = ORIGINAL_SPEC.replace(
+            "Source0: original-source.tar.gz",
+            "Source: original-source.tar.gz\nSource: extra-source.txt\n"
+            "Source5: explicitly-numbered.txt\nSource: following-implicit.txt")
+        patched = prepare.patch_spec(original, "example", "3.fc44", "1.26.11", MODULE,
+                                     "omnilaunch-example-vendor.tar.gz")
+        original_sources = re.findall(r"^Source\d*\s*:.*$", original, re.M)
+        patched_sources = re.findall(r"^Source\d*\s*:.*$", patched, re.M)
+        self.assertEqual(patched_sources[:len(original_sources)], original_sources)
+        self.assertLess(patched.index("Source: following-implicit.txt"), patched.index("Source992:"))
+        self.assertLess(patched.index("Source990:"), patched.index("%description"))
+        self.assertIn("Release: 3.fc44.omnilaunch.1\n", patched)
+        self.assertIn("%autosetup -p1\n", patched)
+
+    @unittest.skipUnless(shutil.which("rpmspec"), "Native RPM spec parser is unavailable")
+    def test_native_rpm_parser_preserves_implicit_source_expansions(self):
+        original = """Name: example
+Version: 2.0.0
+Release: 3.fc44
+Summary: Native source numbering probe
+License: BSD-3-Clause
+Source: original-source.tar.gz
+Source: extra-source.txt
+Source5: explicitly-numbered.txt
+Source: following-implicit.txt
+
+%description
+Native source numbering probe.
+
+%prep
+%setup -q -n example
+printf '%s\\n' '%{SOURCE0}' '%{SOURCE1}' '%{SOURCE5}' '%{SOURCE6}'
+
+%build
+printf 'build marker\\n'
+
+%install
+mkdir -p %{buildroot}/usr/share/example
+echo probe > %{buildroot}/usr/share/example/probe
+
+%check
+printf 'check marker\\n'
+
+%files
+/usr/share/example/probe
+"""
+        spec = self.root / "native-source-order.spec"
+        spec.write_text(prepare.patch_spec(original, "example", "3.fc44", "1.26.11",
+                                           MODULE, "overlay.tar.gz"))
+        parsed = subprocess.run(
+            [shutil.which("rpmspec"), "--parse", "--define", f"_sourcedir {self.sources}", str(spec)],
+            capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr[:2000])
+        # Some RPM versions report expansion errors while still returning zero.
+        self.assertNotRegex(parsed.stderr, r"(?im)^error:")
+        for name in ("original-source.tar.gz", "extra-source.txt", "explicitly-numbered.txt",
+                     "following-implicit.txt"):
+            self.assertIn(f"'{self.sources / name}'", parsed.stdout)
+        self.assertIn("printf 'check marker\\n'", parsed.stdout)
+
+    def test_missing_main_preamble_boundary_cannot_relocate_source_headers(self):
+        original = ORIGINAL_SPEC.replace("%description\n", "")
+        with self.assertRaisesRegex(prepare.PreparationError, "main RPM preamble"):
+            prepare.patch_spec(original, "example", "3.fc44", "1.26.11", MODULE, None)
+
+    def test_main_description_macro_and_explicit_package_name_are_preserved(self):
+        for declaration in ("%description %{common_description}", "%description -n example"):
+            with self.subTest(declaration=declaration):
+                original = ORIGINAL_SPEC.replace("%description", declaration)
+                patched = prepare.patch_spec(original, "example", "3.fc44", "1.26.11", MODULE, None)
+                self.assertLess(patched.index("Source992:"), patched.index(declaration))
+                self.assertIn(declaration + "\n", patched)
+
     def test_stdlib_rebuild_preserves_vendor_and_has_no_overlay(self):
         args = self.args(dependencies=[])
         before = (self.project / "vendor/original").read_bytes()
