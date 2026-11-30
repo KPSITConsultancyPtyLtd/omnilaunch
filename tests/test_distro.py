@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,7 @@ class ScriptTests(unittest.TestCase):
         if not shutil.which("flock"):
             self.skipTest("first-start service uses Linux flock")
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
         apps = os.path.join(d, "apps.list")
         with open(apps, "w") as f:
             f.write(apps_list)
@@ -143,15 +145,40 @@ class ScriptTests(unittest.TestCase):
             f.write("#!/bin/sh\necho aarch64\n")
         for tool in ("flatpak", "uname"):
             os.chmod(os.path.join(bindir, tool), 0o755)
+        # Always exercise the real defaults helper, using only private fixture paths.
+        # An installed OmniLaunch image also has this helper in /usr/libexec; tests
+        # must neither discover that copy nor write its /etc/xdg configuration.
+        defaults_root = os.path.join(d, "defaults-root")
+        applications = os.path.join(defaults_root, "usr/share/applications")
+        os.makedirs(applications)
+        with open(os.path.join(applications, "org.test.Reader.desktop"), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Fixture Reader\n")
+        defaults_list = os.path.join(d, "defaults.list")
+        mapping = "application/x-omnilaunch-fixture=org.test.Reader.desktop"
+        with open(defaults_list, "w") as f:
+            f.write(mapping + "\n")
+        defaults_helper = os.path.join(d, "set-defaults")
+        shutil.copyfile(os.path.join(ROOT, "distro", "build", "set-defaults.py"), defaults_helper)
+        os.chmod(defaults_helper, 0o755)
         src = _read(os.path.join(ROOT, "distro", "build", "omnilaunch-os-apps"))
-        src = (src.replace("/usr/share/omnilaunch-os/apps.list", apps).replace("/var/lib/omnilaunch-os", state)
-               .replace("/etc/omnilaunch-os/apps-profile", profile_file))
+        for original, replacement in (("/usr/share/omnilaunch-os/apps.list", apps),
+                                      ("/var/lib/omnilaunch-os", state),
+                                      ("/etc/omnilaunch-os/apps-profile", profile_file),
+                                      ("/usr/libexec/omnilaunch-os-set-defaults", defaults_helper),
+                                      ("/usr/share/omnilaunch-os/defaults.list", defaults_list)):
+            self.assertIn(original, src)
+            src = src.replace(original, shlex.quote(replacement))
         script = os.path.join(d, "run.sh")
         with open(script, "w") as f:
             f.write(src)
-        r = subprocess.run(["bash", script], env=dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"]),
+        r = subprocess.run(["bash", script], env=dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"],
+                           OMNILAUNCH_DEFAULTS_ROOT=defaults_root),
                            capture_output=True, text=True)
         calls = _read(os.path.join(d, "calls")).split() if os.path.exists(os.path.join(d, "calls")) else []
+        if r.returncode == 0:
+            self.assertEqual(_read(os.path.join(state, "apps-status")).strip(), "done")
+            for name in ("mimeapps.list", "kde-mimeapps.list"):
+                self.assertIn(mapping, _read(os.path.join(defaults_root, "etc/xdg", name)))
         return r, calls
 
     SECTIONS = ("# ---- Everyday\norg.a.Office\n# ---- Creative suite [optional]\norg.b.Paint\n"
@@ -185,34 +212,12 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(any("Creative" in h for h in optional) and any("Games" in h for h in optional))
 
     def test_app_installer_respects_architectures_and_removals(self):
-        if not shutil.which("flock"):
-            self.skipTest("first-start service uses Linux flock")
-        d = tempfile.mkdtemp()
-        apps = os.path.join(d, "apps.list")
-        with open(apps, "w") as f:
-            f.write("# comment\norg.a.App   # everyone\norg.b.Game  x86_64   # PCs only\norg.c.Gone\n")
-        state = os.path.join(d, "state")
-        os.makedirs(state)
-        with open(os.path.join(state, "apps-installed"), "w") as f:
-            f.write("org.c.Gone\n")                              # installed before, then removed by the user
-        bindir = os.path.join(d, "bin")
-        os.makedirs(bindir)
-        with open(os.path.join(bindir, "flatpak"), "w") as f:
-            f.write('#!/bin/sh\n[ "$1" = install ] && echo "$6" >> "%s/calls"\nexit 0\n' % d)
-        os.chmod(os.path.join(bindir, "flatpak"), 0o755)
-        with open(os.path.join(bindir, "uname"), "w") as f:
-            f.write("#!/bin/sh\necho aarch64\n")
-        os.chmod(os.path.join(bindir, "uname"), 0o755)
-        src = _read(os.path.join(ROOT, "distro", "build", "omnilaunch-os-apps"))
-        src = src.replace("/usr/share/omnilaunch-os/apps.list", apps).replace("/var/lib/omnilaunch-os", state)
-        script = os.path.join(d, "run.sh")
-        with open(script, "w") as f:
-            f.write(src)
-        r = subprocess.run(["bash", script], env=dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"]),
-                           capture_output=True, text=True)
+        # org.c.Gone was installed before, then removed by the user.
+        r, calls = self._run_app_installer(
+            "# comment\norg.a.App   # everyone\norg.b.Game  x86_64   # PCs only\norg.c.Gone\n",
+            installed="org.c.Gone\n")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(_read(os.path.join(d, "calls")).split(), ["org.a.App"])
-        self.assertEqual(_read(os.path.join(state, "apps-status")).strip(), "done")
+        self.assertEqual(calls, ["org.a.App"])
 
 
 class ProtonSetupTests(unittest.TestCase):

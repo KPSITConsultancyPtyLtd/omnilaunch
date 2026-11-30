@@ -385,10 +385,19 @@ if __name__ == "__main__":
 class WineServerTests(TmpCase):
     def test_wine_is_told_where_its_server_is(self):
         """Translated (FEX) or linked Wine can't find wineserver by itself."""
-        self.with_tools("wine", "wineserver")
-        lp = runners.plan(detect(_write(self.d, "putty.exe", fake_pe())))
-        self.assertEqual(lp.runner, "wine")
-        self.assertTrue(lp.env.get("WINESERVER", "").endswith("wineserver"))
+        for server_name in ("wineserver", "wineserver64"):
+            with self.subTest(server=server_name):
+                bindir = os.path.join(self.d, server_name)
+                os.makedirs(bindir)
+                wine = _write(bindir, "wine", b"#!/bin/sh\n")
+                server = _write(bindir, server_name, b"#!/bin/sh\n")
+                tools = {"wine": wine, "wineserver": server}
+                with mock.patch.object(runners, "which", side_effect=lambda *names: next(
+                        (tools[name] for name in names if name in tools), None)):
+                    lp = runners.plan(detect(_write(self.d, "putty.exe", fake_pe())))
+                self.assertEqual(lp.runner, "wine")
+                self.assertEqual(lp.argv[0], wine)
+                self.assertEqual(lp.env["WINESERVER"], os.path.realpath(server))
 
 
 class ArmWineTests(TmpCase):
