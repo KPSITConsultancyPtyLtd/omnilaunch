@@ -6,15 +6,23 @@ status=/var/lib/omnilaunch-os/apps-status
 mkdir -p "$(dirname "$flag")"
 notify() { notify-send -a "OmniLaunch OS" -i system-software-install "$@" 2>/dev/null || true; }
 
-if [[ $(cat "$status" 2>/dev/null) != done ]]; then
+current=$(cat "$status" 2>/dev/null)
+if [[ $current == disabled ]]; then
+    notify "Welcome to OmniLaunch OS" "Automatic app installation is disabled. Find and install apps in Discover."
+elif [[ $current != "done" ]]; then
     notify "Welcome to OmniLaunch OS" \
-        "Your apps (office, photo and video editing, and more) are installing in the background. They'll appear in the app menu over the next few minutes."
+        "Your selected apps are installing in the background. Open Discover to manage apps, or run omnilaunch-os apps to check progress."
     for _ in $(seq 1 360); do              # up to 3 hours
         sleep 30
-        [[ $(cat "$status" 2>/dev/null) == done ]] && break
+        current=$(cat "$status" 2>/dev/null)
+        [[ $current == "done" || $current == disabled ]] && break
     done
-    [[ $(cat "$status" 2>/dev/null) == done ]] &&
-        notify "Your apps are ready" "Find more in Discover, the app store. Double-click Windows and Android apps to run them."
+    if [[ $current == "done" ]]; then
+        notify "Your apps are ready" "Find more in Discover, the app store. Double-click supported Windows and Android apps to run them."
+    elif [[ $current != disabled ]]; then
+        notify "App setup is still pending" "Run omnilaunch-os apps to check progress. Setup retries automatically when the network is available."
+        exit 0  # Show progress again next login after an interrupted or offline first start.
+    fi
 else
     notify "Welcome to OmniLaunch OS" "Find more apps in Discover. Double-click Windows and Android apps to run them."
 fi

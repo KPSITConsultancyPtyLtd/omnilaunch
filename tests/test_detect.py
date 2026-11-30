@@ -186,6 +186,7 @@ class PlanTests(TmpCase):
         self.assertEqual(runners.plan(detect(_write(self.d, "a.msi", b"\xd0\xcf"))).argv[1], "msiexec")
 
     def test_proton_used_when_configured_and_separate_prefix(self):
+        self.with_tools()
         proton = _write(self.d, "proton", b"#!/bin/sh\n")
         with mock.patch.dict(os.environ, {"OMNILAUNCH_PROTON": proton}):
             lp = runners.plan(detect(_write(self.d, "game.exe", fake_pe())))

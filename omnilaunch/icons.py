@@ -14,7 +14,11 @@ import subprocess
 import mmap
 import tempfile
 
+from .detect import open_regular
+
 RT_ICON, RT_GROUP_ICON = 3, 14
+MAX_ICON_BYTES = 8 * 1024 * 1024
+MAX_ICON_TOTAL = 32 * 1024 * 1024
 
 
 def _sections(data: bytes):
@@ -46,6 +50,8 @@ def _rva_to_offset(rva: int, secs) -> int:
 def _entries(data: bytes, base: int, offset: int):
     """(id or None for named entries, offset of child, is_directory) for one resource directory."""
     named, ids = struct.unpack_from("<HH", data, base + offset + 12)
+    if named + ids > 4096:
+        raise ValueError("resource directory contains too many entries")
     out = []
     for i in range(named + ids):
         name, child = struct.unpack_from("<II", data, base + offset + 16 + 8 * i)
@@ -63,6 +69,8 @@ def _leaf(data: bytes, base: int, offset: int, secs) -> bytes:
         if not is_dir:
             rva, size = struct.unpack_from("<II", data, base + child)
             start = _rva_to_offset(rva, secs)
+            if size > MAX_ICON_BYTES or start + size > len(data):
+                raise ValueError("icon resource is too large or truncated")
             return bytes(data[start:start + size])
         offset = child
     raise ValueError("resource directory nests too deeply")
@@ -70,8 +78,9 @@ def _leaf(data: bytes, base: int, offset: int, secs) -> bytes:
 
 def extract_ico(exe_path: str) -> bytes | None:
     """The program's main icon as .ico bytes, or None if it has none."""
+    data = None
     try:
-        with open(exe_path, "rb") as f:
+        with open_regular(exe_path) as f:
             # Mapped, not read: installers can be gigabytes, and only a few small parts are needed.
             data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         rsrc_rva, rsrc_size, secs = _sections(data)
@@ -83,9 +92,13 @@ def extract_ico(exe_path: str) -> bytes | None:
             return None
         group = _leaf(data, base, types[RT_GROUP_ICON], secs)
         icons = {}
+        total = 0
         for iid, child, is_dir in _entries(data, base, types[RT_ICON]):
             if iid is not None:
                 icons[iid] = _leaf(data, base, child, secs) if is_dir else None
+                total += len(icons[iid] or b"")
+                if total > MAX_ICON_TOTAL:
+                    raise ValueError("icon resources exceed the memory limit")
         _, kind, count = struct.unpack_from("<HHH", group, 0)
         if kind != 1 or count == 0:
             return None
@@ -107,6 +120,9 @@ def extract_ico(exe_path: str) -> bytes | None:
         return header + dirs + b"".join(images)
     except (OSError, ValueError, struct.error, IndexError):
         return None
+    finally:
+        if data is not None:
+            data.close()
 
 
 def largest_png(ico: bytes) -> bytes | None:

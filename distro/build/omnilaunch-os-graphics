@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# Prefer NVIDIA when it can bind, then give unbound NVIDIA display devices a Nouveau fallback.
+# An explicit modprobe can load Nouveau despite its automatic-loading blacklist (the approach used
+# by RPM Fusion's nvidia-fallback.service). Never unload a driver already in use by another GPU.
+set -euo pipefail
+devices=()
+for device in /sys/bus/pci/devices/*; do
+    [[ -r $device/vendor && -r $device/class ]] || continue
+    [[ $(< "$device/vendor") == 0x10de && $(< "$device/class") == 0x03* ]] || continue
+    devices+=("$device")
+done
+if ((${#devices[@]} == 0)); then exit 0; fi
+
+modprobe nvidia_drm || true
+for device in "${devices[@]}"; do
+    if [[ ! -L $device/driver ]]; then
+        echo "NVIDIA could not bind $(basename "$device"); trying Nouveau for this display device."
+        # Command-line module options override an obsolete modeset=0 in an existing installation.
+        modprobe nouveau modeset=1
+        for pending in "${devices[@]}"; do
+            if [[ ! -L $pending/driver ]]; then
+                echo "No graphics driver bound $(basename "$pending"); check journalctl -u omnilaunch-os-graphics." >&2
+                exit 1
+            fi
+        done
+        exit 0
+    fi
+done

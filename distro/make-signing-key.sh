@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# Makes the key that signs OmniLaunch OS images, so installed systems accept only updates you built.
-# Run once on your Mac (needs cosign: brew install cosign), from the repository folder:
-#   ./distro/make-signing-key.sh
-# Then:
-#   1. Commit distro/signing/cosign.pub (the public half; safe to share).
-#   2. GitHub → the omnilaunch repo → Settings → Secrets and variables → Actions → add:
-#        COSIGN_PRIVATE_KEY  = the contents of omnilaunch-cosign.key (printed below)
-#        COSIGN_PASSWORD     = the password you choose now
-#   3. Keep omnilaunch-cosign.key somewhere private (a password manager), then delete it here.
-# From the next build on, every image is signed, the build refuses to publish an unsigned one, and
-# installed systems refuse updates that aren't signed with this key.
+# Optional key pair for a separately configured private deployment. The official
+# release uses GitHub OIDC / Cosign keyless signing and does not need this key.
+# Private material is created outside the repository and is never printed.
 set -euo pipefail
-command -v cosign >/dev/null || { echo "Install cosign first:  brew install cosign" >&2; exit 1; }
-here=$(cd "$(dirname "$0")" && pwd)
-mkdir -p "$here/signing"
-cosign generate-key-pair --output-key-prefix omnilaunch-cosign
-mv omnilaunch-cosign.pub "$here/signing/cosign.pub"
-chmod 600 omnilaunch-cosign.key
-echo
-echo "Public key saved to distro/signing/cosign.pub (commit it)."
-echo "COSIGN_PRIVATE_KEY secret:"
-cat omnilaunch-cosign.key
+command -v cosign >/dev/null || { echo 'Install cosign before generating a private deployment key' >&2; exit 1; }
+private_dir=${1:-${XDG_CONFIG_HOME:-$HOME/.config}/omnilaunch-signing}
+umask 077
+mkdir -p "$private_dir"
+private_dir=$(cd "$private_dir" && pwd)
+for file in "$private_dir/omnilaunch-cosign.key" "$private_dir/omnilaunch-cosign.pub"; do
+    [[ ! -e $file && ! -L $file ]] || { echo "Refusing to overwrite $file" >&2; exit 1; }
+done
+cosign generate-key-pair --output-key-prefix "$private_dir/omnilaunch-cosign"
+chmod 0600 "$private_dir/omnilaunch-cosign.key"
+printf 'Private key saved to %s; store it securely. It has not been printed or committed.\n' "$private_dir/omnilaunch-cosign.key"
+printf 'Public key: %s\n' "$private_dir/omnilaunch-cosign.pub"
+echo 'The official release trust policy is unchanged; private deployment signing requires its own policy.'

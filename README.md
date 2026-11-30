@@ -1,9 +1,10 @@
 # OmniLaunch
 
-**Double-click any app, on any computer, and it runs.**
+**One launcher for supported Linux, Windows, macOS and Android applications.**
 
-OmniLaunch is one app for **Windows**, **macOS** and **Linux** that opens apps made for the
-other systems as if they were native:
+OmniLaunch selects compatibility tools on **Windows**, **macOS** and **Linux**, then adds installed
+programs to the host's application menu. Compatibility and performance depend on the application,
+its CPU architecture, the selected runtime and the hardware:
 
 - On a **Mac**, double-click a Windows `.exe`: it runs. Programs that installers add appear
   in *Applications › OmniLaunch Apps* and on your Desktop, and open like any Mac app.
@@ -12,7 +13,8 @@ other systems as if they were native:
 - On **Windows** (or a Mac, or Linux), double-click an Android `.apk`: it's installed and opened.
 
 The first time an app needs a helper (Wine, Proton, Android, WSL, ...), OmniLaunch asks once,
-installs it, and opens the app. Each app gets its own isolated environment.
+installs it, and opens the app. Windows apps receive separate runtime state; this separation is
+not a security sandbox. See [Security](#security) and the [release acceptance guide](docs/production-readiness.md).
 
 ## What runs where
 
@@ -23,8 +25,8 @@ installs it, and opens the app. Each app gets its own isolated environment.
 | Linux apps | WSL (graphical apps too, on Windows 11) | Container; windows show through XQuartz | Native |
 | Mac `.app` / `.dmg` / `.pkg` | Not possible | Native (`.dmg` installs into Applications) | Command-line tools only (Darling) |
 
-**Not possible:** Mac apps on Windows. Nothing exists that runs them there, and Apple's licence
-only allows macOS on Apple hardware. OmniLaunch says so clearly instead of failing.
+**Unsupported:** macOS desktop apps on Windows or Linux. Use a supported native build of the application.
+Darling support on Linux is experimental and intended for command-line tools.
 
 ## OmniLaunch OS
 
@@ -34,8 +36,9 @@ and the same setup can be layered onto Fedora Asahi Remix on Apple Silicon. See 
 
 ## Get started
 
-Needs Python 3.9+ and git (Mac: `xcode-select --install`; Windows: Python from python.org and
-Git for Windows).
+Needs Python 3.11+ with current security updates and git. For a new installation, use the
+[current stable Python release](https://www.python.org/downloads/). On a Mac, install git with
+`xcode-select --install`; on Windows, install Git for Windows.
 
 ```bash
 git clone https://github.com/KPSITConsultancyPtyLtd/omnilaunch
@@ -55,7 +58,7 @@ Step-by-step test guides: **[TESTING-MAC.md](TESTING-MAC.md)** and
 ## Command line
 
 ```bash
-omnilaunch run  <app>                      # run any app (asks to install what it needs)
+omnilaunch run  <app>                      # detect and launch an app; offer required helpers
 omnilaunch run  -y <app>                   # ...installing missing helpers without asking
 omnilaunch info <app>                      # what platform/CPU it was built for, GUI or not
 omnilaunch doctor                          # what's installed, what's missing
@@ -160,9 +163,17 @@ next action or launch starts faster.
   XQuartz being opened to every program. OmniLaunch keeps XQuartz's "Authenticate connections" setting on.
   On Linux, only your own user (and root, for Docker) may connect.
 - **Your app environments are private:** OmniLaunch's folder can be opened only by your user.
+- **Environment paths and shortcuts are validated:** redirected roots, traversal, special files and
+  shortcut arguments that could change OmniLaunch's own options are rejected.
 - **Helpers it downloads are checked:** Wine, umu-launcher and XQuartz against the SHA-256 GitHub
-  publishes for them, the Android SDK against Google's checksums. Your GitHub token is never put on a
-  command line.
+  publishes for them, the Android SDK against Google's checksums. Missing or mismatched checksums stop
+  installation. HTTPS downloads and archive extraction have path/size limits. Runtime replacements stage
+  a complete copy before replacing the previous installation. Your GitHub token is never put on a command line.
+- **Approvals follow content:** changing a downloaded app invalidates approval even if size and modification
+  time are preserved. A missing GUI prompt cannot silently approve an app.
+- **Containers have reduced privileges:** capabilities are dropped, privilege escalation is disabled and
+  Podman maps the current user correctly. Shared folders and X11 access remain trust boundaries. The Box64
+  runner shares the user's home for file integration; it is not a sandbox for hostile applications.
 - **Crafted files:** broken or malicious shortcuts, icons and APKs are rejected rather than hanging or
   using up memory.
 
@@ -177,6 +188,12 @@ them on real Windows, macOS and Linux machines on every push, plus real-world ch
 reading a real APK, the live Android/Wine/XQuartz/umu download indexes, registering
 double-click handling for real, installing an app from a real `.dmg`, and running real 64-bit
 and 32-bit Windows programs through Box64 + Wine on ARM64.
+
+The distro workflow builds both CPU architectures, checks application scenarios, scans for fixable
+high/critical vulnerabilities, produces SBOMs and boots the actual ISO through UEFI with SELinux enforcing.
+Review-branch ISOs have installation disabled and are not published as releases. See
+[production acceptance](docs/production-readiness.md) and [performance measurement](docs/performance.md)
+for what these checks prove and how to compare representative workloads.
 
 ## Roadmap
 

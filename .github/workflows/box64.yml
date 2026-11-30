@@ -7,6 +7,10 @@ on:
     paths:
       - "omnilaunch/runners.py"
       - "omnilaunch/provision.py"
+      - "omnilaunch/archives.py"
+      - "omnilaunch/storage.py"
+      - "omnilaunch/envs.py"
+      - "omnilaunch/detect.py"
       - "tests/ci_box64.py"
       - ".github/workflows/box64.yml"
   workflow_dispatch:

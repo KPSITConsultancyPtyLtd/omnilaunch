@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Resolve once, verify the release identity, and return an immutable platform image.
+
+Bootc's containers/image Fulcio implementation does not accept GitHub's URI SAN.
+This verifier therefore checks Cosign's certificate identity, issuer, transparency
+proof and manifest digest before the installer or updater passes that digest to
+bootc. A mutable tag is never used again after resolution.
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+
+CONFIG = "/usr/share/omnilaunch-os/trust.json"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+REPOSITORY = re.compile(r"[a-z0-9.-]+/[a-z0-9._/-]+\Z")
+TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
+ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
+MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.v2+json"}
+
+
+class VerificationError(RuntimeError):
+    pass
+
+
+def load_config(path=CONFIG):
+    with open(path, encoding="utf-8") as stream:
+        config = json.load(stream)
+    if config.get("schemaVersion") != 1 or not REPOSITORY.fullmatch(config.get("repository", "")):
+        raise VerificationError("Invalid release trust configuration")
+    if not TAG.fullmatch(config.get("channel", "")):
+        raise VerificationError("Invalid release channel")
+    for key in ("certificateIdentity", "certificateOidcIssuer"):
+        if not isinstance(config.get(key), str) or not config[key].startswith("https://"):
+            raise VerificationError("Missing release certificate identity or issuer")
+    return config
+
+
+def run(command):
+    # Verification configuration comes from the installed policy, never ambient
+    # COSIGN_/SIGSTORE_ overrides inherited from a desktop or sudo invocation.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("COSIGN_", "SIGSTORE_")) and k != "TUF_ROOT"}
+    env["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=env, timeout=180, check=False)
+    if result.returncode:
+        raise VerificationError("{} failed: {}".format(
+            os.path.basename(command[0]), result.stderr.decode("utf-8", "replace").strip()))
+    return result.stdout
+
+
+def verify_image(reference=None, config=None, arch=None, command=run, candidate=False):
+    config = config if config is not None else load_config()
+    arch = arch if arch is not None else platform.machine()
+    if arch not in ARCHES:
+        raise VerificationError("Unsupported architecture: " + arch)
+    repository = config["repository"]
+    reference = reference or "{}:{}-{}".format(repository, config["channel"], arch)
+    if reference.startswith(repository + "@"):
+        expected = reference[len(repository) + 1:]
+        if not DIGEST.fullmatch(expected):
+            raise VerificationError("Expected a sha256 image digest")
+    elif reference.startswith(repository + ":") and TAG.fullmatch(reference[len(repository) + 1:]):
+        expected = None
+    else:
+        raise VerificationError("Image is outside the trusted repository or has an invalid reference")
+    # Hash the exact response bytes; no second tag lookup can substitute another
+    # manifest between the identity check and the subsequent installation.
+    raw = command(["/usr/bin/skopeo", "inspect", "--raw", "docker://" + reference])
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    if expected and expected != digest:
+        raise VerificationError("Registry returned a manifest with the wrong digest")
+    manifest = json.loads(raw)
+    if manifest.get("schemaVersion") != 2 or manifest.get("mediaType") not in MANIFEST_TYPES:
+        raise VerificationError("Expected an architecture-specific image manifest, not an image index")
+    frozen = repository + "@" + digest
+    stage = "candidate" if candidate else "production"
+    command(["/usr/bin/cosign", "verify", "--annotations", "org.omnilaunch.release=" + stage,
+             "--certificate-identity", config["certificateIdentity"],
+             "--certificate-oidc-issuer", config["certificateOidcIssuer"], frozen])
+    metadata = json.loads(command(["/usr/bin/skopeo", "inspect", "--config", "docker://" + frozen]))
+    if metadata.get("os") != "linux" or metadata.get("architecture") != ARCHES[arch]:
+        raise VerificationError("The signed image does not match this machine's architecture")
+    return frozen
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", nargs="?")
+    parser.add_argument("--candidate", action="store_true",
+                        help="Build-time verification only; accepts a candidate before release gates")
+    parser.add_argument("--config", default=CONFIG, help="Trust policy (default: installed release policy)")
+    args = parser.parse_args()
+    try:
+        print(verify_image(args.reference, load_config(args.config), candidate=args.candidate))
+    except (OSError, ValueError, KeyError, TypeError, VerificationError, subprocess.TimeoutExpired) as exc:
+        print("Image verification failed: " + str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

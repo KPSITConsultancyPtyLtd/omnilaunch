@@ -175,9 +175,11 @@ class MenuTests(Base):
         self.assertTrue(os.access(script, os.X_OK) or os.name == "nt")
         with open(script) as f:
             self.assertIn('do --gui extract "$@"', f.read())
-        kde = open(os.path.join(os.environ["XDG_DATA_HOME"], "kio", "servicemenus", "omnilaunch-actions.desktop")).read()
+        with open(os.path.join(os.environ["XDG_DATA_HOME"], "kio", "servicemenus", "omnilaunch-actions.desktop")) as f:
+            kde = f.read()
         self.assertIn("Actions=extract;compress-7z;compress-zip;", kde)
-        extract = open(os.path.join(os.environ["XDG_DATA_HOME"], "applications", "omnilaunch-extract.desktop")).read()
+        with open(os.path.join(os.environ["XDG_DATA_HOME"], "applications", "omnilaunch-extract.desktop")) as f:
+            extract = f.read()
         self.assertIn("application/x-7z-compressed", extract)
         self.assertTrue(any(d.startswith("Double-click extracts") for d in done))
         from omnilaunch import shortcuts

@@ -1,0 +1,303 @@
+{
+  "schema": 1,
+  "packages": {
+    "python-anyio": {
+      "release": "0.fc44.omnilaunch.1",
+      "source_review": {
+        "version": "4.13.0",
+        "release": "2.fc44",
+        "spec_sha256": "c4719ecfa5fc6a1a450a744df7a35235ddd977834b38831bc6540a9d9d3001bd",
+        "srpm_url": "https://kojipkgs.fedoraproject.org/packages/python-anyio/4.13.0/2.fc44/data/signed/6d9f90a6/src/python-anyio-4.13.0-2.fc44.src.rpm",
+        "srpm_sha256": "1b030337d2687d636cfd493e20108c2dd6733209da14ac9512bd4f82e72d4f3f",
+        "fedora_signer": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+        "sources": {
+          "anyio-4.13.0-commit-818e4ac.patch": {
+            "size": 490,
+            "sha256": "cfb50ee2460cbcb8e953108de530beb6e288cf5edc6b24538b24c7e898336018"
+          },
+          "anyio-4.13.0.tar.gz": {
+            "size": 231622,
+            "sha256": "334b70e641fd2221c1505b3890c69882fe4a2df910cba14d97019b90b24439dc"
+          }
+        }
+      },
+      "upstream": {
+        "filename": "anyio-4.14.2.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz",
+        "size": 260176,
+        "sha256": "cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f",
+        "distribution": "anyio",
+        "version": "4.14.2",
+        "root": "anyio-4.14.2",
+        "metadata_url": "https://pypi.org/pypi/anyio/4.14.2/json",
+        "files": {
+          "src/anyio/streams/tls.py": "1afb3ef983a81717329fe85a9173a23ccf07f9a129f27b14ea4f6b4eb2aa240e",
+          "src/anyio/to_process.py": "8c7c3bbfa5c704d21f61ae83aa7a8a63482c468f1270e0a1f1fa35f5fa85be35",
+          "src/anyio/_core/_sockets.py": "1ed8e2487fb2cde865aa1fcba43dcf18869f0ee502c1df20b9e52e93930578d9",
+          "tests/streams/test_tls.py": "72a5ca77cae2f6dacb7b8275db7d3c57be0fd906207a2097367eda465b94bcbd",
+          "tests/test_to_process.py": "ec04b99d74ca1d278171a0efa0cf19c8274ddfb1ff451954cfd794e93a709bb1",
+          "pyproject.toml": "9d69c34c6ea1d15f5fc04b76518d68f14af906b1733238eedc745ced0223359c",
+          "LICENSE": "5361ac9dc58f2ef5fd2e9b09c68297c17f04950909bbc8023bdb82eacf22c2b0"
+        }
+      },
+      "retained_patches": [
+        "anyio-4.13.0-commit-818e4ac.patch"
+      ],
+      "test_tool": {
+        "filename": "pytest-9.0.3.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/7d/0d/549bd94f1a0a402dc8cf64563a117c0f3765662e2e668477624baeec44d5/pytest-9.0.3.tar.gz",
+        "size": 1572165,
+        "sha256": "b86ada508af81d19edeb213c681b1d48246c1a91d304c6c81a427674c17eb91c",
+        "distribution": "pytest",
+        "version": "9.0.3",
+        "root": "pytest-9.0.3",
+        "metadata_url": "https://pypi.org/pypi/pytest/9.0.3/json",
+        "purpose": "Build-only pytest>=9 for upstream [tool.pytest] configuration; never installed in the image.",
+        "files": {
+          "LICENSE": "ca836a5f9ecca3b2f350230faa20a48fb8b145653b5568d784862df864706b9b",
+          "pyproject.toml": "02736a595b20176c65398dacf8172301617f823ea9ca246715ce59d236d126f6",
+          "src/_pytest/_version.py": "f8a6163a40407ea2d5020fce05934d67bed201ee389d90f82b9c2483c3924fa4",
+          "src/pytest/__init__.py": "7be7a1e2218dc59a19d1ad131e4abe21172a295087efc72898938248782e8766",
+          "src/pytest/__main__.py": "a150eb186a3b3744cdcb35e7b546e57204ca6e11c65ad8af717e530bbb4470aa"
+        }
+      },
+      "test_policy": "Retain Fedora full non-network asyncio/trio suite and existing plugin policy; provide exact pytest9 source for the unchanged >=9 requirement.",
+      "advisories": [
+        "https://github.com/agronholm/anyio/security/advisories/GHSA-82r6-8w77-94w6",
+        "https://github.com/agronholm/anyio/security/advisories/GHSA-5p39-cfhj-2xmp"
+      ],
+      "prepared_files": {
+        "src/anyio/streams/tls.py": "1afb3ef983a81717329fe85a9173a23ccf07f9a129f27b14ea4f6b4eb2aa240e",
+        "src/anyio/to_process.py": "8c7c3bbfa5c704d21f61ae83aa7a8a63482c468f1270e0a1f1fa35f5fa85be35",
+        "src/anyio/_core/_sockets.py": "1ed8e2487fb2cde865aa1fcba43dcf18869f0ee502c1df20b9e52e93930578d9",
+        "tests/streams/test_tls.py": "f347ae7279a640606b9789cdf54c57f28543ef6defbf99d30d1e7d43e28c966a",
+        "tests/test_to_process.py": "ec04b99d74ca1d278171a0efa0cf19c8274ddfb1ff451954cfd794e93a709bb1",
+        "pyproject.toml": "9d69c34c6ea1d15f5fc04b76518d68f14af906b1733238eedc745ced0223359c",
+        "LICENSE": "5361ac9dc58f2ef5fd2e9b09c68297c17f04950909bbc8023bdb82eacf22c2b0"
+      }
+    },
+    "python-pillow": {
+      "release": "0.fc44.omnilaunch.1",
+      "source_review": {
+        "version": "12.3.0",
+        "release": "7.fc44",
+        "spec_sha256": "9b19ec022bae110cb798bd59bf99acdcbc0a2debf1083d383ad14c3292c34511",
+        "srpm_url": "https://kojipkgs.fedoraproject.org/packages/python-pillow/12.3.0/7.fc44/data/signed/6d9f90a6/src/python-pillow-12.3.0-7.fc44.src.rpm",
+        "srpm_sha256": "0bf4bdf6e28f247b7a2824df47dd4c9926dccccb0bbc6a7052cbd40d7b5a0982",
+        "fedora_signer": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+        "sources": {
+          "CVE-2026-112393.patch": {
+            "size": 3784,
+            "sha256": "4313f21bc0a0e4a45be9522ca431fde037c66e93e994f648a11c00a3dc4abfbf"
+          },
+          "CVE-2026-112403.patch": {
+            "size": 1899,
+            "sha256": "2f53f1d5b7611c225188fedf471df66ddcbf4ec8fde28b8c44d78746276269ec"
+          },
+          "CVE-2026-112892.patch": {
+            "size": 2222,
+            "sha256": "a16aa8deb8a0d24395bdb61c4813d517b53d177437dae5b2ca532a1a22f802ae"
+          },
+          "CVE-2026-112900.patch": {
+            "size": 1841,
+            "sha256": "ad443d61b315d89bc99e5075905eaf9b31ab84d2bd3a366baa5ba7cc042f948b"
+          },
+          "Pillow-12.3.0.tar.gz": {
+            "size": 47120631,
+            "sha256": "d7ce60fdf8b3d3b4370ea213834d7c852b1ca16396d4e75e5046be815b11b2fb"
+          },
+          "pillow_mingw.patch": {
+            "size": 4059,
+            "sha256": "d8f8d5bbabb6cc9ce1fcbf688d5c5c6b72774ff5abac9d9db35535ae44611c72"
+          }
+        }
+      },
+      "upstream": {
+        "filename": "pillow-13.0.0.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz",
+        "size": 47058631,
+        "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
+        "distribution": "pillow",
+        "version": "13.0.0",
+        "root": "pillow-13.0.0",
+        "metadata_url": "https://pypi.org/pypi/pillow/13.0.0/json",
+        "files": {
+          "setup.py": "79e31d829959941b06b0b22ead40431f337a666408c32b09b2df35c431ad93f4",
+          "src/libImaging/ImPlatform.h": "441db8f7397de39c812f69d8cfdb0724722259997891084281c7f9ef2440d0d0",
+          "src/PIL/ImageFile.py": "55a48a69263e4b4d52fc3b419103c92836cf259a4f6383f93d65e1f22aab0c04",
+          "src/PIL/MspImagePlugin.py": "8e28773c59bae649f034c22b68d64ae4cdc9c26605947e34114e254dd458f8e6",
+          "src/libImaging/JpegDecode.c": "9c575a6e9e1247f06635047862cca39873e9d888a51b5d592ee0f57965f4c5df",
+          "src/libImaging/TiffDecode.c": "e550202346f762539f2c14c9afb5a4e2f710b93855c774e8f35ea9704195b87b",
+          "src/PIL/EpsImagePlugin.py": "a6f288068186c0a0cf3ca3709552df4e7c7b332069d8907fd7618c7a43a04460",
+          "Tests/test_imagefile.py": "c163d9264a949dcd7478037ff3fb603a676519a1a201e83aeceb9ac25a0a2fce",
+          "Tests/test_file_msp.py": "590d6ab51b1e3d5a335832f9a16138b688b2292925edd074b546da8c65d0b37f",
+          "Tests/test_file_jpeg.py": "2f498899d80ae6605001eef49065957ca9cc3a22872cf0d26468e6b4fab2eabf",
+          "Tests/test_file_libtiff.py": "e5d97da8c2225de4bd776d2fbb27765eba0b4881080007b9c042f792cd589b49",
+          "Tests/test_file_eps.py": "b0924de9fe03085ba7136a7def870b835baf8f906034d40760fd885e559e773e",
+          "pyproject.toml": "31d2050093c5a24f8239adcac1ebbc2ce72bd893622a0ed247c8ba8b09bb25f3",
+          "LICENSE": "15181e7363dca9aed78b79bebebc7fde7f1814b8bd311ea3b87ae8ccadfc185b",
+          "docs/COPYING": "d44ce2bbf81806be0eb34ec0ecb0cb013ccd56a94057daf214fb7381adde8f0c"
+        }
+      },
+      "rebased_patches": [
+        {
+          "original": "pillow_mingw.patch",
+          "file": "python-pillow-mingw.patch",
+          "sha256": "cf2175a4e7b46bd4e99ffd98f798678003afd37c7978663a918b2d848481cf95",
+          "reason": "Preserve Fedora cross-compilation changes; rebase import context and keep the upstream parallel_default option available for native and MinGW builds.",
+          "files": {
+            "setup.py": {
+              "before": "79e31d829959941b06b0b22ead40431f337a666408c32b09b2df35c431ad93f4",
+              "after": "a0c8b65675d03c46bb1b9e152965f29ceec97bf230fbcc0ecdf48f84c923f362"
+            },
+            "src/libImaging/ImPlatform.h": {
+              "before": "441db8f7397de39c812f69d8cfdb0724722259997891084281c7f9ef2440d0d0",
+              "after": "9d471f3ce1443ce04648ae435f47b9195680df7c1102f22990b3024cdcc6cc50"
+            }
+          }
+        }
+      ],
+      "retired_patches": [
+        {
+          "file": "CVE-2026-112892.patch",
+          "reason": "The exact upstream fix is an ancestor of the pinned13.0.0 source tag.",
+          "fix": "5dcb630b9798efd91929cb873d677aeee6ed0bb3",
+          "status": "ahead",
+          "ahead_by": 206,
+          "behind_by": 0,
+          "merge_base": "5dcb630b9798efd91929cb873d677aeee6ed0bb3",
+          "version_tag": "13.0.0",
+          "tag_commit": "293218ad059d994baf1777d882911bed6a49704a",
+          "url": "https://github.com/python-pillow/Pillow/compare/5dcb630b9798efd91929cb873d677aeee6ed0bb3...13.0.0"
+        },
+        {
+          "file": "CVE-2026-112393.patch",
+          "reason": "The exact upstream fix is an ancestor of the pinned13.0.0 source tag.",
+          "fix": "11582e5ffbdceb973d5ee593f3105af5a9852b40",
+          "status": "ahead",
+          "ahead_by": 15,
+          "behind_by": 0,
+          "merge_base": "11582e5ffbdceb973d5ee593f3105af5a9852b40",
+          "version_tag": "13.0.0",
+          "tag_commit": "293218ad059d994baf1777d882911bed6a49704a",
+          "url": "https://github.com/python-pillow/Pillow/compare/11582e5ffbdceb973d5ee593f3105af5a9852b40...13.0.0"
+        },
+        {
+          "file": "CVE-2026-112403.patch",
+          "reason": "The exact upstream fix is an ancestor of the pinned13.0.0 source tag.",
+          "fix": "242a059aedc1935097d9aa1dc3f099750467ba75",
+          "status": "ahead",
+          "ahead_by": 96,
+          "behind_by": 0,
+          "merge_base": "242a059aedc1935097d9aa1dc3f099750467ba75",
+          "version_tag": "13.0.0",
+          "tag_commit": "293218ad059d994baf1777d882911bed6a49704a",
+          "url": "https://github.com/python-pillow/Pillow/compare/242a059aedc1935097d9aa1dc3f099750467ba75...13.0.0"
+        },
+        {
+          "file": "CVE-2026-112900.patch",
+          "reason": "The exact upstream fix is an ancestor of the pinned13.0.0 source tag.",
+          "fix": "a2c363141da31a265dd536c945677db4b64f3ec9",
+          "status": "ahead",
+          "ahead_by": 137,
+          "behind_by": 0,
+          "merge_base": "a2c363141da31a265dd536c945677db4b64f3ec9",
+          "version_tag": "13.0.0",
+          "tag_commit": "293218ad059d994baf1777d882911bed6a49704a",
+          "url": "https://github.com/python-pillow/Pillow/compare/a2c363141da31a265dd536c945677db4b64f3ec9...13.0.0"
+        }
+      ],
+      "test_tool": {
+        "filename": "pytest-9.0.3.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/7d/0d/549bd94f1a0a402dc8cf64563a117c0f3765662e2e668477624baeec44d5/pytest-9.0.3.tar.gz",
+        "size": 1572165,
+        "sha256": "b86ada508af81d19edeb213c681b1d48246c1a91d304c6c81a427674c17eb91c",
+        "distribution": "pytest",
+        "version": "9.0.3",
+        "root": "pytest-9.0.3",
+        "metadata_url": "https://pypi.org/pypi/pytest/9.0.3/json",
+        "purpose": "Build-only pytest>=9 for upstream [tool.pytest] configuration; never installed in the image.",
+        "files": {
+          "LICENSE": "ca836a5f9ecca3b2f350230faa20a48fb8b145653b5568d784862df864706b9b",
+          "pyproject.toml": "02736a595b20176c65398dacf8172301617f823ea9ca246715ce59d236d126f6",
+          "src/_pytest/_version.py": "f8a6163a40407ea2d5020fce05934d67bed201ee389d90f82b9c2483c3924fa4",
+          "src/pytest/__init__.py": "7be7a1e2218dc59a19d1ad131e4abe21172a295087efc72898938248782e8766",
+          "src/pytest/__main__.py": "a150eb186a3b3744cdcb35e7b546e57204ca6e11c65ad8af717e530bbb4470aa"
+        }
+      },
+      "test_policy": "Retain native selftest and both Fedora pytest branches/Qt exclusion; make both formerly ignored pytest failures fatal; keep MinGW/Qt packaging and add olefile to test FPX/MIC decoders.",
+      "advisories": [
+        "https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html"
+      ],
+      "compatibility": "Python>=3.11 supports Fedora44 Python3.14; OmniLaunch does not use removed APIs. Native codec feature checks and upstream suite remain required. License text retained; SPDX corrected to upstream MIT-CMU.",
+      "prepared_files": {
+        "setup.py": "a0c8b65675d03c46bb1b9e152965f29ceec97bf230fbcc0ecdf48f84c923f362",
+        "src/libImaging/ImPlatform.h": "9d471f3ce1443ce04648ae435f47b9195680df7c1102f22990b3024cdcc6cc50",
+        "src/PIL/ImageFile.py": "55a48a69263e4b4d52fc3b419103c92836cf259a4f6383f93d65e1f22aab0c04",
+        "src/PIL/MspImagePlugin.py": "8e28773c59bae649f034c22b68d64ae4cdc9c26605947e34114e254dd458f8e6",
+        "src/libImaging/JpegDecode.c": "9c575a6e9e1247f06635047862cca39873e9d888a51b5d592ee0f57965f4c5df",
+        "src/libImaging/TiffDecode.c": "e550202346f762539f2c14c9afb5a4e2f710b93855c774e8f35ea9704195b87b",
+        "src/PIL/EpsImagePlugin.py": "a6f288068186c0a0cf3ca3709552df4e7c7b332069d8907fd7618c7a43a04460",
+        "Tests/test_imagefile.py": "c163d9264a949dcd7478037ff3fb603a676519a1a201e83aeceb9ac25a0a2fce",
+        "Tests/test_file_msp.py": "590d6ab51b1e3d5a335832f9a16138b688b2292925edd074b546da8c65d0b37f",
+        "Tests/test_file_jpeg.py": "2f498899d80ae6605001eef49065957ca9cc3a22872cf0d26468e6b4fab2eabf",
+        "Tests/test_file_libtiff.py": "e5d97da8c2225de4bd776d2fbb27765eba0b4881080007b9c042f792cd589b49",
+        "Tests/test_file_eps.py": "b0924de9fe03085ba7136a7def870b835baf8f906034d40760fd885e559e773e",
+        "pyproject.toml": "31d2050093c5a24f8239adcac1ebbc2ce72bd893622a0ed247c8ba8b09bb25f3",
+        "LICENSE": "15181e7363dca9aed78b79bebebc7fde7f1814b8bd311ea3b87ae8ccadfc185b",
+        "docs/COPYING": "d44ce2bbf81806be0eb34ec0ecb0cb013ccd56a94057daf214fb7381adde8f0c"
+      }
+    },
+    "python-certifi": {
+      "release": "0.fc44.omnilaunch.1",
+      "source_review": {
+        "version": "2026.01.04",
+        "release": "1.fc44",
+        "spec_sha256": "caf042c0d8ef44264e53307670964e79e394790d9258704aaa9a93b1981245df",
+        "srpm_url": "https://kojipkgs.fedoraproject.org/packages/python-certifi/2026.01.04/1.fc44/data/signed/6d9f90a6/src/python-certifi-2026.01.04-1.fc44.src.rpm",
+        "srpm_sha256": "162282c960915ce0d246df6b115b8be205cc2cc0f2cc06ca73e52237ffc90300",
+        "fedora_signer": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+        "sources": {
+          "certifi-2025.07.09-use-system-cert.patch": {
+            "size": 3864,
+            "sha256": "146e53df5ed921aa47c28258b2808f14c5f2c9cbd2614b1c863d5e679fa0ec32"
+          },
+          "python-certifi-2026.01.04.tar.gz": {
+            "size": 154775,
+            "sha256": "bd68260257cad030f8b0851f6c50adcfb3fac0e1088aae39cbe28e8bbd9a0453"
+          }
+        }
+      },
+      "upstream": {
+        "filename": "certifi-2026.10.19.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz",
+        "size": 137598,
+        "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+        "distribution": "certifi",
+        "version": "2026.10.19",
+        "root": "certifi-2026.10.19",
+        "metadata_url": "https://pypi.org/pypi/certifi/2026.10.19/json",
+        "files": {
+          "certifi/core.py": "5c55f2727746e697f7edac9e17c377d8752e0da7ecca191531b3b80403d61dad",
+          "certifi/__init__.py": "f8ccfc10235998c7edd340f2f305b5f3d71aed978aea82a02af30d7877bee902",
+          "certifi/tests/test_certify.py": "7c179d1edf37f7e912b133663735fb46c6338d5d0e5f8915d11c3bc287d227b8",
+          "LICENSE": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"
+        }
+      },
+      "retained_patches": [
+        "certifi-2025.07.09-use-system-cert.patch"
+      ],
+      "test_policy": "Retain Fedora system-CA patch, removal of bundled PEM, both where() checks, contents comparison and complete upstream pytest suite. Additionally reject revoked emSign G3/C1/C3 DER fingerprints in the effective system trust bundle.",
+      "advisories": [
+        "https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2",
+        "https://firefox-source-docs.mozilla.org/security/nss/releases/nss_3_131_1.html"
+      ],
+      "prepared_files": {
+        "certifi/core.py": "485f0be7f1f09225ed730cc3d643271a8bb2d2c9f92ac7e53155c948f56648c3",
+        "certifi/__init__.py": "f8ccfc10235998c7edd340f2f305b5f3d71aed978aea82a02af30d7877bee902",
+        "certifi/tests/test_certify.py": "7c179d1edf37f7e912b133663735fb46c6338d5d0e5f8915d11c3bc287d227b8",
+        "LICENSE": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"
+      }
+    }
+  }
+}

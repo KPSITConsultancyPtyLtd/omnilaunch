@@ -8,14 +8,21 @@ on a Mac, or an entry in the app menu on Linux. Opening it runs the program in t
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import re
 import shlex
+import stat
 import struct
 import subprocess
 import sys
 
 from . import runners
+from .detect import open_regular
+from .storage import atomic_write, file_lock
+
+MAX_SHORTCUT_BYTES = 1024 * 1024
+MAX_SHORTCUTS = 10000
 
 SKIP = re.compile(r"uninstall|readme|read me|help|manual|website|license|release notes|changelog", re.I)
 SHORTCUT_DIRS = [
@@ -29,7 +36,7 @@ SHORTCUT_DIRS = [
 
 def drive_c(prefix: str) -> str | None:
     for candidate in (os.path.join(prefix, "drive_c"), os.path.join(prefix, "pfx", "drive_c")):
-        if os.path.isdir(candidate):
+        if os.path.isdir(candidate) and os.path.realpath(candidate).startswith(os.path.realpath(prefix) + os.sep):
             return candidate
     return None
 
@@ -40,13 +47,29 @@ def find_shortcuts(prefix: str) -> dict:
     if not root:
         return {}
     found = {}
+    visited = 0
     for pattern in SHORTCUT_DIRS:
         for folder in glob.glob(os.path.join(root, pattern)):
-            for path in glob.glob(os.path.join(folder, "**", "*.lnk"), recursive=True):
-                try:
-                    found[path] = os.path.getmtime(path)
-                except OSError:
-                    pass
+            if not os.path.realpath(folder).startswith(os.path.realpath(root) + os.sep):
+                continue
+            for directory, subdirs, files in os.walk(folder, followlinks=False):
+                subdirs[:] = [n for n in subdirs if not os.path.islink(os.path.join(directory, n))]
+                visited += 1 + len(subdirs) + len(files)
+                if visited > 50000:
+                    return found
+                if len(os.path.relpath(directory, folder).split(os.sep)) >= 32:
+                    subdirs[:] = []
+                for name in files:
+                    path = os.path.join(directory, name)
+                    if name.lower().endswith(".lnk") and not os.path.islink(path):
+                        try:
+                            info = os.lstat(path)
+                            if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_SHORTCUT_BYTES:
+                                found[path] = info.st_mtime_ns
+                        except OSError:
+                            pass
+                    if len(found) >= MAX_SHORTCUTS:
+                        return found
     return found
 
 
@@ -54,23 +77,27 @@ def find_shortcuts(prefix: str) -> dict:
 
 def parse_lnk(data: bytes) -> dict:
     """Target path, arguments and working folder of a Windows shortcut."""
-    if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
+    if len(data) < 0x4C or len(data) > MAX_SHORTCUT_BYTES or struct.unpack_from("<I", data, 0)[0] != 0x4C:
         raise ValueError("not a Windows shortcut")
     flags = struct.unpack_from("<I", data, 0x14)[0]
     unicode = bool(flags & 0x80)
     pos = 0x4C
     if flags & 0x01:                                   # HasLinkTargetIDList
         pos += 2 + struct.unpack_from("<H", data, pos)[0]
+        if pos > len(data):
+            raise ValueError("truncated shortcut target list")
     target = ""
     if flags & 0x02:                                   # HasLinkInfo
         info_size, header_size, info_flags = struct.unpack_from("<III", data, pos)
+        if not 0x1C <= header_size <= info_size or pos + info_size > len(data):
+            raise ValueError("invalid shortcut link information")
         if info_flags & 0x01:                          # VolumeIDAndLocalBasePath
             base_off = struct.unpack_from("<I", data, pos + 16)[0]
-            if header_size >= 0x24:
-                uoff = struct.unpack_from("<I", data, pos + 28)[0]
-                target = _read_wstr(data, pos + uoff)
-            else:
-                target = _read_cstr(data, pos + base_off)
+            uoff = struct.unpack_from("<I", data, pos + 28)[0] if header_size >= 0x24 else 0
+            offset = uoff or base_off
+            if not header_size <= offset < info_size:
+                raise ValueError("invalid shortcut target offset")
+            target = (_read_wstr if uoff else _read_cstr)(data[pos:pos + info_size], offset)
         pos += info_size
     strings = {}
     for bit, key in ((0x04, "name"), (0x08, "relative"), (0x10, "workdir"), (0x20, "args"), (0x40, "icon")):
@@ -78,6 +105,8 @@ def parse_lnk(data: bytes) -> dict:
             count = struct.unpack_from("<H", data, pos)[0]
             pos += 2
             size = count * 2 if unicode else count
+            if pos + size > len(data):
+                raise ValueError("truncated shortcut text")
             raw = data[pos:pos + size]
             strings[key] = raw.decode("utf-16-le" if unicode else "cp1252", errors="replace")
             pos += size
@@ -87,11 +116,15 @@ def parse_lnk(data: bytes) -> dict:
 
 
 def _read_cstr(data: bytes, pos: int) -> str:
+    if not 0 <= pos < len(data):
+        raise ValueError("invalid text offset")
     end = data.index(b"\0", pos)
     return data[pos:end].decode("cp1252", errors="replace")
 
 
 def _read_wstr(data: bytes, pos: int) -> str:
+    if not 0 <= pos < len(data):
+        raise ValueError("invalid text offset")
     end = pos
     while end + 2 <= len(data) and data[end:end + 2] != b"\0\0":
         end += 2
@@ -108,7 +141,10 @@ def to_prefix_path(prefix: str, windows_path: str) -> str | None:
     path = drive_c(prefix)
     if not path:
         return None
+    root = os.path.realpath(path)
     for part in [p for p in re.split(r"[\\/]", m.group(2)) if p]:
+        if part in (".", ".."):
+            return None
         try:
             entries = os.listdir(path)
         except OSError:
@@ -118,7 +154,9 @@ def to_prefix_path(prefix: str, windows_path: str) -> str | None:
         if match is None:
             return None
         path = os.path.join(path, match)
-    return path
+        if not os.path.realpath(path).startswith(root + os.sep):
+            return None
+    return path if os.path.isfile(path) else None
 
 
 # ---------------------------------------------------------------- launchers in the host's app list
@@ -172,7 +210,7 @@ def _put_on_desktop(launcher: str, name: str) -> str | None:
         return None
     try:
         if runners.HOST_OS == "macos":
-            link = os.path.join(desk, _safe_name(name) + ".app")
+            link = os.path.join(desk, os.path.basename(launcher))
             if os.path.islink(link):
                 os.unlink(link)
             elif os.path.exists(link):
@@ -180,9 +218,8 @@ def _put_on_desktop(launcher: str, name: str) -> str | None:
             os.symlink(launcher, link)   # Finder shows it like an alias; double-click opens the app
             return link
         dest = os.path.join(desk, os.path.basename(launcher))
-        with open(launcher) as src, open(dest, "w") as out:
-            out.write(src.read())
-        os.chmod(dest, 0o755)   # desktops only run launchers marked executable (and trusted)
+        with open(launcher, encoding="utf-8") as src:
+            atomic_write(dest, src.read(), mode=0o755)
         if runners.which("gio"):
             subprocess.run(["gio", "set", dest, "metadata::trusted", "true"], capture_output=True, check=False)
         return dest
@@ -196,13 +233,67 @@ def _clean(text: str) -> str:
     return "".join(c for c in text if c >= " " and c != "\x7f")
 
 
+def split_windows_arguments(command: str) -> list[str]:
+    """Split a shortcut's argument string using the Microsoft C runtime quoting rules.
+
+    This is argument data, never a shell program. POSIX shlex also keeps/removes the wrong quotes
+    and backslashes for Windows paths. See Microsoft's parsing-c-command-line-arguments reference.
+    """
+    if "\0" in command or len(command) > 131072:
+        raise ValueError("Invalid shortcut arguments")
+    result, pos = [], 0
+    while pos < len(command):
+        while pos < len(command) and command[pos] in " \t":
+            pos += 1
+        if pos == len(command):
+            break
+        arg, quoted = [], False
+        while pos < len(command) and (quoted or command[pos] not in " \t"):
+            slashes = 0
+            while pos < len(command) and command[pos] == "\\":
+                slashes += 1
+                pos += 1
+            if pos < len(command) and command[pos] == '"':
+                arg.append("\\" * (slashes // 2))
+                if slashes % 2:
+                    arg.append('"')
+                elif quoted and pos + 1 < len(command) and command[pos + 1] == '"':
+                    arg.append('"')
+                    pos += 1
+                else:
+                    quoted = not quoted
+                pos += 1
+            else:
+                arg.append("\\" * slashes)
+                if pos < len(command) and (quoted or command[pos] not in " \t"):
+                    arg.append(command[pos])
+                    pos += 1
+        result.append("".join(arg))
+    return result
+
+
 def create_launcher(name: str, env_name: str, target: str, args: str = "", desktop: bool = True) -> str:
-    name, target, args = _clean(name).strip() or "App", _clean(target), _clean(args)
-    argv = [*_launcher_parts(), "run", "--gui", "--env", env_name, target]
-    extra = shlex.split(args, posix=False) if args else []
+    lock = hashlib.sha256(name.encode("utf-8")).hexdigest()
+    with file_lock(os.path.join(runners.data_dir(), "locks", f"launcher-{lock}.lock")):
+        return _create_launcher(name, env_name, target, args, desktop)
+
+
+def _create_launcher(name: str, env_name: str, target: str, args: str, desktop: bool) -> str:
+    runners.environment_path(env_name)
+    env_name = env_name.replace("\\", "/")
+    if target != _clean(target):
+        raise ValueError("Control characters in a shortcut target are not supported")
+    name = _clean(name).strip() or "App"
+    # End launcher options before adding untrusted .lnk arguments. A shortcut may legitimately
+    # pass --env, --runner or --yes to its program; none of those may alter our own launch plan.
+    argv = [*_launcher_parts(), "run", "--gui", "--env", env_name, target, "--"]
+    extra = split_windows_arguments(args)
+    suffix = hashlib.sha256((env_name + "\0" + target).encode()).hexdigest()[:12]
     if runners.HOST_OS == "macos":
         from .desktop import MAC_PATH, _applescript_string
         app = os.path.join(launcher_dir(), _safe_name(name) + ".app")
+        if os.path.lexists(app) and (launcher_env(app) != env_name or launcher_target(app) not in ("", target)):
+            app = os.path.join(launcher_dir(), _safe_name(name) + "-" + suffix + ".app")
         os.makedirs(launcher_dir(), exist_ok=True)
         cmd = 'export PATH="' + MAC_PATH + '"; ' + " ".join(shlex.quote(a) for a in argv + extra)
         quiet = " >/dev/null 2>&1 &"
@@ -221,40 +312,46 @@ def create_launcher(name: str, env_name: str, target: str, args: str = "", deskt
             "end open",
             "",
         ])
-        if os.path.exists(app):
-            import shutil
-            shutil.rmtree(app)
-        subprocess.run(["/usr/bin/osacompile", "-o", app, "-e", script], check=True, capture_output=True)
-        from . import icons
-        ico = icons.extract_ico(target)
-        if ico:
-            icons.mac_set_app_icon(app, ico)      # before signing: the icon is part of the signed app
-        _make_open_with_target(app, name, env_name)
+        from . import archives, icons
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix=".omnilaunch-", dir=launcher_dir()) as temporary:
+            staged = os.path.join(temporary, os.path.basename(app))
+            subprocess.run(["/usr/bin/osacompile", "-o", staged, "-e", script], check=True, capture_output=True)
+            ico = icons.extract_ico(target)
+            if ico:
+                icons.mac_set_app_icon(staged, ico)
+            _make_open_with_target(staged, name, env_name, target)
+            archives.replace_tree(staged, app)
+        from .desktop import LSREGISTER
+        subprocess.run([LSREGISTER, "-f", app], capture_output=True, check=False)
         path = app
     else:
         from . import icons
         from .desktop import _exec_quote
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
         path = os.path.join(launcher_dir(), f"omnilaunch-{slug}.desktop")
+        if os.path.lexists(path) and (launcher_env(path) != env_name or launcher_target(path) not in ("", target)):
+            slug += "-" + suffix
+            path = os.path.join(launcher_dir(), f"omnilaunch-{slug}.desktop")
         os.makedirs(launcher_dir(), exist_ok=True)
         ico = icons.extract_ico(target)
         icon = (icons.save_icon_file(ico, os.path.join(os.path.dirname(launcher_dir()), "icons", "omnilaunch"),
                                      slug) if ico else None) or "application-x-ms-dos-executable"
-        with open(path, "w") as f:
-            f.write("\n".join([
+        atomic_write(path, "\n".join([
                 "[Desktop Entry]", "Type=Application", f"Name={name}",
                 "Comment=Windows app, opened with OmniLaunch",
                 "Exec=" + " ".join(_exec_quote(a) for a in argv + extra) + " %F",
                 "MimeType=application/octet-stream;application/zip;application/x-7z-compressed;"
                 "application/x-rar;text/plain;",
-                f"Icon={icon}", "Terminal=false", "Categories=Wine;", f"X-OmniLaunch-Env={env_name}", "",
-            ]))
+                f"Icon={icon}", "Terminal=false", "Categories=Wine;", f"X-OmniLaunch-Env={env_name}",
+                "X-OmniLaunch-Target=" + target.replace("\\", "\\\\"), "",
+            ]), mode=0o644)
     if desktop and desktop_shortcuts_enabled():
         _put_on_desktop(path, name)
     return path
 
 
-def _make_open_with_target(app: str, name: str, env_name: str = "") -> None:
+def _make_open_with_target(app: str, name: str, env_name: str = "", target: str = "") -> None:
     """Let Finder offer this app under Open With for any file, like a native app (macOS)."""
     import plistlib
     plist_path = os.path.join(app, "Contents", "Info.plist")
@@ -263,12 +360,13 @@ def _make_open_with_target(app: str, name: str, env_name: str = "") -> None:
             plist = plistlib.load(f)
     except (OSError, plistlib.InvalidFileException):
         return
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+    slug = re.sub(r"[^a-z0-9]+", "-", os.path.basename(app)[:-4].lower()).strip("-") or "app"
     plist.update({
         "CFBundleIdentifier": f"com.kpsit.omnilaunch.app.{slug}",
         "CFBundleName": name,
         "CFBundleDisplayName": name,
         "OmniLaunchEnv": env_name,          # lets `envs remove` find and remove this launcher
+        "OmniLaunchTarget": target,
         "CFBundleDocumentTypes": [{
             "CFBundleTypeName": "Any file",
             "CFBundleTypeRole": "Editor",
@@ -279,8 +377,6 @@ def _make_open_with_target(app: str, name: str, env_name: str = "") -> None:
     with open(plist_path, "wb") as f:
         plistlib.dump(plist, f)
     subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", app], capture_output=True, check=False)
-    from .desktop import LSREGISTER
-    subprocess.run([LSREGISTER, "-f", app], capture_output=True, check=False)
 
 
 def scan(prefix: str, env_name: str, before: dict | None = None, desktop: bool = True):
@@ -291,14 +387,12 @@ def scan(prefix: str, env_name: str, before: dict | None = None, desktop: bool =
         if before is not None and before.get(path) == mtime:
             continue
         name = os.path.splitext(os.path.basename(path))[0]
-        if name.lower() in seen:
-            continue
         if SKIP.search(name):
             skipped.append((name, "looks like an uninstaller/readme/web link"))
             continue
         try:
-            with open(path, "rb") as f:
-                link = parse_lnk(f.read())
+            with open_regular(path) as f:
+                link = parse_lnk(f.read(MAX_SHORTCUT_BYTES + 1))
         except (OSError, ValueError, struct.error, IndexError) as e:
             skipped.append((name, f"couldn't read the shortcut ({e})"))
             continue
@@ -309,12 +403,15 @@ def scan(prefix: str, env_name: str, before: dict | None = None, desktop: bool =
         if not target.lower().endswith((".exe", ".bat", ".msi")):
             skipped.append((name, "it doesn't point at a program"))
             continue
+        identity = (name.lower(), os.path.realpath(target))
+        if identity in seen:
+            continue
         try:
             create_launcher(name, env_name, target, link["args"], desktop=desktop)
-        except (OSError, subprocess.CalledProcessError) as e:
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
             skipped.append((name, f"couldn't create the launcher ({e})"))
             continue
-        seen.add(name.lower())
+        seen.add(identity)
         added.append(name)
     return added, skipped
 
@@ -334,7 +431,22 @@ def list_launchers() -> list:
     else:
         found = [os.path.join(folder, n) for n in os.listdir(folder)
                  if n.startswith("omnilaunch-") and n.endswith(".desktop")]
-    return sorted(p for p in found if launcher_env(p))   # every program launcher names its environment
+    return sorted(p for p in found if not os.path.islink(p) and launcher_env(p))
+
+
+def launcher_target(path: str) -> str:
+    try:
+        if path.endswith(".app"):
+            import plistlib
+            with open_regular(os.path.join(path, "Contents", "Info.plist")) as stream:
+                return plistlib.loads(stream.read(MAX_SHORTCUT_BYTES)).get("OmniLaunchTarget", "")
+        with open_regular(path) as stream:
+            for line in stream.read(MAX_SHORTCUT_BYTES).decode("utf-8").splitlines():
+                if line.startswith("X-OmniLaunch-Target="):
+                    return line.split("=", 1)[1].replace("\\\\", "\\")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
 
 
 def launcher_env(path: str) -> str:
@@ -342,15 +454,15 @@ def launcher_env(path: str) -> str:
     try:
         if path.endswith(".app"):
             import plistlib
-            with open(os.path.join(path, "Contents", "Info.plist"), "rb") as f:
-                return plistlib.load(f).get("OmniLaunchEnv", "")
-        with open(path) as f:
-            for line in f:
+            with open_regular(os.path.join(path, "Contents", "Info.plist")) as f:
+                return plistlib.loads(f.read(MAX_SHORTCUT_BYTES)).get("OmniLaunchEnv", "")
+        with open_regular(path) as f:
+            for line in f.read(MAX_SHORTCUT_BYTES).decode("utf-8").splitlines():
                 if line.startswith("X-OmniLaunch-Env="):
                     return line.split("=", 1)[1].strip()
                 if line.startswith("Exec=") and " --env " in line:
                     return line.split(" --env ", 1)[1].split()[0].strip('"')
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
     return ""
 
@@ -362,7 +474,10 @@ def remove_launcher(path: str) -> None:
     desk = desktop_dir()
     if desk:
         shortcut = os.path.join(desk, name)
-        if os.path.islink(shortcut) or (os.path.isfile(shortcut) and name.startswith("omnilaunch-")):
+        linked = os.path.islink(shortcut) and os.path.realpath(shortcut) == os.path.realpath(path)
+        own_copy = (os.path.isfile(shortcut) and name.startswith("omnilaunch-")
+                    and launcher_env(shortcut) == launcher_env(path))
+        if linked or own_copy:
             os.unlink(shortcut)
     if os.path.isdir(path):
         from .desktop import LSREGISTER

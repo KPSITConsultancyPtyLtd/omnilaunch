@@ -1,0 +1,415 @@
+{
+  "schema": 1,
+  "toolchain": "1.26.11",
+  "toolchain_source": "https://packages.fedoraproject.org/pkgs/golang/golang/fedora-44-updates.html",
+  "dependencies": {
+    "github.com/go-jose/go-jose/v4": {
+      "version": "v4.1.6",
+      "advisory": "https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q"
+    },
+    "github.com/klauspost/compress": {
+      "version": "v1.18.7",
+      "advisory": "https://github.com/klauspost/compress/security/advisories/GHSA-259r-337f-4rfw"
+    },
+    "github.com/moby/buildkit": {
+      "version": "v0.31.1",
+      "advisory": "https://github.com/moby/buildkit/security/advisories/GHSA-4c29-8rgm-jvjj",
+      "additional_advisories": [
+        "https://github.com/moby/buildkit/security/advisories/GHSA-7236-3392-c5c6",
+        "https://github.com/moby/buildkit/security/advisories/GHSA-72x6-4j93-7w86"
+      ]
+    },
+    "github.com/moby/go-archive": {
+      "version": "v0.3.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-6253"
+    },
+    "github.com/opencontainers/selinux": {
+      "version": "v1.15.1",
+      "advisory": "https://github.com/advisories/GHSA-cgrx-mc8f-2prm",
+      "note": "Includes the security fix and subsequent ExecLabel, InitLabels and ReserveLabel fixes; https://github.com/opencontainers/selinux/releases"
+    },
+    "github.com/sigstore/fulcio": {
+      "version": "v1.8.6",
+      "advisory": "https://github.com/sigstore/fulcio/security/advisories/GHSA-f5mr-q85p-6hh6"
+    },
+    "go.opentelemetry.io/otel": {
+      "version": "v1.41.0",
+      "advisory": "https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-mh2q-q3fh-2475"
+    },
+    "golang.org/x/crypto": {
+      "version": "v0.59.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-6303",
+      "additional_advisory": "https://pkg.go.dev/vuln/GO-2026-5932"
+    },
+    "golang.org/x/mod": {
+      "version": "v0.40.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-6180"
+    },
+    "golang.org/x/net": {
+      "version": "v0.62.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-6860"
+    },
+    "golang.org/x/text": {
+      "version": "v0.41.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-6629"
+    },
+    "google.golang.org/grpc": {
+      "version": "v1.83.2",
+      "advisory": "https://github.com/grpc/grpc-go/security/advisories/GHSA-2v4p-qf9q-27wj"
+    },
+    "github.com/fsouza/go-dockerclient": {
+      "version": "v1.12.4",
+      "source": "https://github.com/fsouza/go-dockerclient/commit/5f423e16a411f181f081931283730b28b4979858",
+      "reason": "First tagged version with the compression API adaptation required by security-patched moby/go-archive; v1.12.3 still calls the removed archive.Uncompressed symbol."
+    },
+    "go.opentelemetry.io/otel/trace": {
+      "version": "v1.47.0",
+      "advisory": "https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-q7gw-24fr-5p69"
+    },
+    "github.com/opencontainers/runc": {
+      "version": "v1.3.6",
+      "advisory": "https://github.com/opencontainers/runc/security/advisories/GHSA-xjvp-4fhw-gc47"
+    },
+    "github.com/moby/sys/user": {
+      "version": "v0.4.1",
+      "advisory": "https://github.com/moby/sys/security/advisories/GHSA-mjcv-p78q-w5fw"
+    },
+    "golang.org/x/sys": {
+      "version": "v0.44.0",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-5024"
+    },
+    "github.com/containers/ocicrypt": {
+      "version": "v1.3.2",
+      "source": "https://github.com/containers/ocicrypt/commit/6a2a20bcf291d891da0e987e53d1ac7c133268a6",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-5932",
+      "reason": "Migrate the OCI encryption OpenPGP implementation to the maintained ProtonMail fork; increasing the x/crypto module version alone leaves the unsafe split OpenPGP module."
+    },
+    "github.com/ProtonMail/go-crypto": {
+      "version": "v1.4.1",
+      "source": "https://github.com/ProtonMail/go-crypto/releases/tag/v1.4.1",
+      "advisory": "https://pkg.go.dev/vuln/GO-2026-5932",
+      "reason": "Maintained OpenPGP implementation selected by the exact upstream image and ocicrypt migrations."
+    },
+    "github.com/cloudflare/circl": {
+      "version": "v1.6.3",
+      "advisory": "https://github.com/cloudflare/circl/security/advisories/GHSA-q9hv-hpm4-hj6x",
+      "reason": "Fix incorrect P-384 CombinedMult results in the maintained OpenPGP dependency graph."
+    }
+  },
+  "packages": {
+    "gocryptfs": {
+      "module": "github.com/rfjakob/gocryptfs/v2",
+      "dependencies": [
+        "golang.org/x/crypto"
+      ],
+      "source_review": {
+        "version": "2.6.1",
+        "release": "5.fc44",
+        "spec_sha256": "661679b615a0aac3d2da513a2cf95e3c5933cc9c2daa02f22cd3bce95fbb9918",
+        "patches": {},
+        "prep_review": "No Patch sources; goprep, source/vendor unpacking and autopatch retained."
+      },
+      "application_patches": [
+        {
+          "file": "go-gocryptfs-format.patch",
+          "sha256": "f70541a97873d4d9725e4336f05f66f29aa5e7caa5b927c7c6116c8452cdd290",
+          "source": "https://github.com/rfjakob/gocryptfs/commit/4762992b706a9d1950a86248720199ae8cd5d3e5",
+          "reason": "Preserve go vet under the language version required by security-patched crypto; print already formatted or untrusted strings without treating them as format directives.",
+          "before": {
+            "init_dir.go": "169d0a5ff71c27f598a984eca853ea14b3bf2113acf0f9d3143f012fb45f0030",
+            "main.go": "8257008151ba20abe4beb229092dd9e108c54b05fb5451619233e4373ffe0c93",
+            "masterkey.go": "b2b703a1ee6935950bdfb499a4027224a58eb5f45dea9d6e4880792237959ac3",
+            "mount.go": "4fd471126b15071a778e584a15145e2a4cca5c2dfe7eac028982c7899fb702aa",
+            "internal/syscallcompat/quirks.go": "cad8d6cc5ffb33a3284566785b5c5e2aae47b770f492e24346d1d0027e4ec253",
+            "internal/tlog/log.go": "326678d5d97ed2a79386aa2c480008949445229ae4648ff8f613c4863ff9738f"
+          },
+          "after": {
+            "init_dir.go": "49730dd9c62ca1444b63e2cc6fd2bd77d69d2e730a03429acf136b15be3f4b3c",
+            "main.go": "9b896352451299d3d47612880d3c7caec71d618961f259785197b5131e104384",
+            "masterkey.go": "29f490d33eecceacf991dee7313503c2f584dd0c33014e7581debbc99f0b8516",
+            "mount.go": "e7b36bbc2525608e80f092d1666cc7c5958622aae24d8beb2600049db48f1b51",
+            "internal/syscallcompat/quirks.go": "ed1da148f7f1b74e4fbfd3ef4f50041c8058ddc6d7e9ffe278e476974c13dd4b",
+            "internal/tlog/log.go": "5a7f2e3ee1349cb843e2e0a53b730a9cdad3122e4048580e663cc59f26a9cb3e"
+          }
+        }
+      ]
+    },
+    "toolbox": {
+      "module": "github.com/containers/toolbox",
+      "dependencies": [
+        "golang.org/x/mod",
+        "golang.org/x/text",
+        "golang.org/x/sys"
+      ],
+      "source_review": {
+        "version": "0.3",
+        "release": "4.fc44",
+        "spec_sha256": "0bbd008bfac132ed01d1f645ba88ba80057a1467566766d582cdd6ebbc06236d",
+        "patches": {
+          "toolbox-Add-migration-paths-for-coreos-toolbox-users.patch": "b23d20e98aeaa3c915c529ff6501f49c7c381472e5d3b44b30e1c462ab9ca0f4",
+          "toolbox-Make-the-build-flags-match-Fedora.patch": "a35e8e61685110e99d5f7627fe150b7f657e635b1c569b87e32fd0fcab74e15e",
+          "toolbox-Make-the-build-flags-match-RHEL-10.patch": "b16369afe166203623fe745c74e44e7882d736d10eacfc22cb51e52b6c856918",
+          "toolbox-Make-the-build-flags-match-RHEL-9.patch": "160c7840832c781ec36c0fd4af6f007cf4b3da1baabeb18ee37d90a0dcbe51b7"
+        },
+        "prep_review": "Fedora Patch100 changes src/go-build-wrapper only; retained RHEL-only patches change that wrapper, src/cmd/run.go and test/system scripts. No patch touches vendor or module files."
+      },
+      "application_patches": [
+        {
+          "file": "go-toolbox-completions.patch",
+          "sha256": "c5c656c68b87690f171717dd26e41b5a4191e880d7e7840af63ba3733cf6c972",
+          "source": "https://github.com/containers/toolbox/tree/c66ddd12d9b7dd4b0ea16c2696ea6ed506180959/src",
+          "reason": "OmniLaunch build-only adaptation of the verified Fedora source: generate Bash, Zsh and Fish completions from Meson's exact built target using its selected local dynamic loader, and set TOOLBOX_PATH only for that subprocess. The packaged /run/host ELF interpreter and original runtime container validation remain unchanged.",
+          "before": {
+            "meson.build": "2e2c45b76e4cf46e57c207c40cefd29d3cdbf66c7c46ec9f4b6de22b77f16d3d",
+            "meson_generate_completions.py": "329891042dbb477c6483aeab5fd26aab2e8b83a3c7c6400931d93f90a0fb6e16"
+          },
+          "after": {
+            "meson.build": "91032b819cbf32425b9bfee132814cbe65b5d13992217d2a2c6d60b452c89059",
+            "meson_generate_completions.py": "8364267d9886db82bfbb50d31ddb34e3d45ec2b173bab15d4c6fe67f18a69796"
+          }
+        }
+      ]
+    },
+    "ipp-usb": {
+      "module": "github.com/OpenPrinting/ipp-usb",
+      "dependencies": [],
+      "source_review": {
+        "version": "0.9.34",
+        "release": "2.fc44",
+        "spec_sha256": "e0d41c76b768e1db3d5b8792475316787cf81080702f99603281ad29e1c61c4a",
+        "patches": {},
+        "prep_review": "No Patch sources; goprep and vendor unpacking retained. Only the Go compiler is changed."
+      }
+    },
+    "podman": {
+      "module": "github.com/containers/podman/v5",
+      "dependencies": [
+        "github.com/go-jose/go-jose/v4",
+        "github.com/klauspost/compress",
+        "github.com/moby/buildkit",
+        "github.com/moby/go-archive",
+        "github.com/sigstore/fulcio",
+        "go.opentelemetry.io/otel",
+        "golang.org/x/mod",
+        "golang.org/x/net",
+        "google.golang.org/grpc",
+        "github.com/fsouza/go-dockerclient",
+        "golang.org/x/crypto",
+        "github.com/opencontainers/runc",
+        "go.opentelemetry.io/otel/trace",
+        "github.com/containers/ocicrypt",
+        "github.com/ProtonMail/go-crypto",
+        "github.com/cloudflare/circl"
+      ],
+      "source_review": {
+        "version": "5.8.9",
+        "release": "1.fc44",
+        "spec_sha256": "36e7171a28e2abaec48edc99b7ac99b9fb8e42342e65b5b9de035d011e1d4f53",
+        "patches": {},
+        "prep_review": "No Patch sources; Fedora prep edits only Makefile and a RHEL-only libpod/runtime.go section. Vendor and module files are not patched.",
+        "application_files": {
+          "pkg/domain/infra/abi/containers.go": "d5626094f47783909fdf62e3709d5cad92c3f2ee1c415de3fc8dcc314c5e2bcc",
+          "pkg/domain/infra/tunnel/containers.go": "93c7743058edd68977dac5788c02dfd71206e4f952f1a6b44628e61bfe05f029",
+          "pkg/specgen/generate/container_create.go": "74f28e0aca2ad5458a614fdd8893cf2345bc0703c9699f60372789c917d1d3ba",
+          "test/e2e/checkpoint_image_test.go": "7d5c55b455d3a4ca9391e633bc78b98213917bf9f056e7849cc58371722cabb0"
+        },
+        "application_advisory": "https://github.com/podman-container-tools/podman/security/advisories/GHSA-2cvf-wqm6-wr9g",
+        "upstream_fix_commits": [
+          "7728ba0a90094408ad9078e36c3622a651d49616",
+          "24706290d5c974f078d8ca284026802515f28e92",
+          "29c8c6e50607df7a7d735ace09ff0ea099c0b3e0"
+        ],
+        "application_review": "Signed Fedora 5.8.9 source contains the explicit checkpoint-image rejection and removes automatic checkpoint restore from both local and remote ContainerRun; matching upstream regression retained. Imported dependencies remain separately recorded and scanned.",
+        "upstream_commit": "40030f4073bd4e1bf4f2fd9df2f6952b4d9d350a",
+        "upstream_source": "https://github.com/podman-container-tools/podman/commit/40030f4073bd4e1bf4f2fd9df2f6952b4d9d350a"
+      },
+      "tag_main_source": true,
+      "application_patches": [
+        {
+          "file": "go-podman-runtime-spec.patch",
+          "sha256": "3ac45b646e964e69fa12933f5e3effd6fd131252a3151248b6951e40bea51e32",
+          "source": "https://github.com/podman-container-tools/podman/commit/d163c38a26f893b130fc64f66d74d465bf1c5b0b",
+          "reason": "Retain existing PIDs controls with runtime-spec1.3 pointer semantics; include the nil check in the retained5.8 validation path.",
+          "before": {
+            "libpod/container_inspect_linux.go": "aedf917b72b1b030f59bdb88e3c1b4d306af7b6bcda3baf9aee37b082e54736b",
+            "libpod/oci_conmon_linux.go": "5dbbaef84f8b8589d11a8686b4b532b03e79438c96ac5aa9f4a97e0504866551",
+            "pkg/api/handlers/compat/containers.go": "714c4dd3b3f34dc271c48449ff2a4d2d1a40a1d6fcb7b6f1c12dc15f753bfdfc",
+            "pkg/specgen/generate/kube/kube.go": "af37ae9de8e6bbd4f45a2ec4375c5ffd07b4a2f594ae68e253eb842a29800118",
+            "pkg/specgen/resources_linux.go": "a8d4f25078f4539d1d334c91e991161099922f68e22e553c0469edf220948b67",
+            "pkg/specgenutil/specgen.go": "5721a207fd70ff1a54ad6cb7e0fbc3e5ece0fb9237b18cb0d2a5825bc7e2821f",
+            "pkg/specgen/generate/validate_linux.go": "c68fc104584d7381aa85def1a375a1eb5939fe2144bd128ff195cc4b751450d0"
+          },
+          "after": {
+            "libpod/container_inspect_linux.go": "4c2ab64044f1589fda202c7a3a81e43fa1d7e3e4e5ba8a5f373fc7c7df679717",
+            "libpod/oci_conmon_linux.go": "15e602c0e2c607c92a86194d5372c051063b5ef0668728aff517b34a612fd77d",
+            "pkg/api/handlers/compat/containers.go": "26363ed433bdbde8012bd28bc02f2d7ef4f77c9cc526bb84aefdefdc885a5bd9",
+            "pkg/specgen/generate/kube/kube.go": "72fb74f39b8ddabd7a3a8b01e23d45a33dee7cbe1570c6237f50a393a75d9d70",
+            "pkg/specgen/resources_linux.go": "65b4af44f8bb457f01fd683adde2a4a5c0bd22c150e59ddcebbbac398bb3b39e",
+            "pkg/specgenutil/specgen.go": "87b3b5349b1d7932cd71a65d39ca65f1fecba2d1bb01c8f09d08f8f4cfcb3e4e",
+            "pkg/specgen/generate/validate_linux.go": "29f56d550d03e35f0c204dd1fc356de02bbbe141601c653f8265b4d5c18bd5eb"
+          }
+        }
+      ],
+      "vendor_patches": [
+        {
+          "file": "go-storage-securejoin.patch",
+          "sha256": "460f956781221bef27927e954278c83aacd2a03afb817f6ed78f4228a747434b",
+          "module": "go.podman.io/storage",
+          "version": "v1.62.2",
+          "sources": [
+            "https://github.com/podman-container-tools/container-libs/commit/d5a0c9d426bdb9de99fd207345191a0c04dadc77",
+            "https://github.com/podman-container-tools/container-libs/commit/4d0c7b06f390e65df7a373ce1ac193b013076467"
+          ],
+          "reason": "Keep the stable Fedora storage API and its security backports while migrating removed securejoin wrappers to their maintained pathrs-lite equivalents.",
+          "before": {
+            "go.podman.io/storage/pkg/archive/changes_linux.go": "ba523837fbcea3d56814ae25fbb96080759656a0daa1adda4a1197f04bd56229",
+            "go.podman.io/storage/pkg/chunked/storage_linux.go": "ea7f7a9a8630b716dcc3a8cde8a05a7781e5993ff1f6b31ef61887d625be0a11",
+            "go.podman.io/storage/userns.go": "ffc8f20ae4a63f74692b8a700888f5f50ef8a2d72bf1bab6d8a5088c797d6f0c"
+          },
+          "after": {
+            "go.podman.io/storage/pkg/archive/changes_linux.go": "597222460c2eac6479762fdd91ba4d7d5dc7e6bed0f180614af81ed7a7dc9b66",
+            "go.podman.io/storage/pkg/chunked/storage_linux.go": "c93c062a717c9aca99e9f48c6a285573e87bfcf54fbdd510c341a53ec858a37c",
+            "go.podman.io/storage/userns.go": "2ceeaabe019f89cc66e9ad6d11ddb689d01ffaea281723d47114bca6bbbe657b"
+          }
+        },
+        {
+          "file": "go-image-openpgp.patch",
+          "sha256": "3cdc388005fe44a060f23a4510e9b34217032815b295331e373da9012c3943a1",
+          "module": "go.podman.io/image/v5",
+          "version": "v5.39.3",
+          "source": "https://github.com/podman-container-tools/container-libs/commit/28e221c06d2812cab734c44b1adf675809c2a10f",
+          "advisory": "https://pkg.go.dev/vuln/GO-2026-5932",
+          "reason": "Replace the unconditional untrusted OpenPGP parser and Go verification fallback with the maintained ProtonMail implementation, retaining upstream expiry and legacy V3 rejection semantics.",
+          "before": {
+            "go.podman.io/image/v5/signature/mechanism.go": "89a87385d7107a3fc3a732f694d4fd2c8cea2b658ab2286f72057cfa9185de24",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "ae6eb31ebd2fcd0ef7835333696dc8637d6495bb8f7159a01a5ef31f61d7b295"
+          },
+          "after": {
+            "go.podman.io/image/v5/signature/mechanism.go": "7f41f55a1c96cf1a96b970e104dee86afdadd503110c02c3c09c87b39fcaccc7",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "fcdb81afd804f8b43c489d9f103cd540417b343308bfc3ca59d753ddbf319fa2"
+          }
+        }
+      ]
+    },
+    "buildah": {
+      "module": "github.com/containers/buildah",
+      "dependencies": [
+        "github.com/go-jose/go-jose/v4",
+        "github.com/klauspost/compress",
+        "github.com/moby/buildkit",
+        "github.com/moby/go-archive",
+        "github.com/sigstore/fulcio",
+        "go.opentelemetry.io/otel",
+        "golang.org/x/mod",
+        "golang.org/x/net",
+        "google.golang.org/grpc",
+        "github.com/fsouza/go-dockerclient",
+        "golang.org/x/crypto",
+        "github.com/opencontainers/runc",
+        "go.opentelemetry.io/otel/trace",
+        "github.com/containers/ocicrypt",
+        "github.com/ProtonMail/go-crypto",
+        "github.com/cloudflare/circl"
+      ],
+      "source_review": {
+        "version": "1.43.5",
+        "release": "1.fc44",
+        "spec_sha256": "8506fa1394dff9d3baea518dab8f25170958068c937ba30df94eb71aef020ea0",
+        "patches": {},
+        "prep_review": "No Patch sources or additional prep edits; original autosetup retained.",
+        "vendor_review": "The upstream source archive omits vendor/github.com/containers/luksy/Dockerfile because .gitignore matches Dockerfile*. Preserve this exact checksum-verified non-runtime build recipe omission; reject all other vendor differences.",
+        "upstream_commit": "4feffbf1a0423a9a4a9c40992dedb08b7bf3fc87",
+        "upstream_source": "https://github.com/podman-container-tools/buildah/commit/4feffbf1a0423a9a4a9c40992dedb08b7bf3fc87"
+      },
+      "vendor_omissions": {
+        "github.com/containers/luksy/Dockerfile": "605afd918236c46eb7b1018b30c2204a2e108d9bb06ee5cf94eb82175e250e66"
+      },
+      "tag_main_source": true,
+      "vendor_patches": [
+        {
+          "file": "go-storage-securejoin.patch",
+          "sha256": "460f956781221bef27927e954278c83aacd2a03afb817f6ed78f4228a747434b",
+          "module": "go.podman.io/storage",
+          "version": "v1.62.2",
+          "sources": [
+            "https://github.com/podman-container-tools/container-libs/commit/d5a0c9d426bdb9de99fd207345191a0c04dadc77",
+            "https://github.com/podman-container-tools/container-libs/commit/4d0c7b06f390e65df7a373ce1ac193b013076467"
+          ],
+          "reason": "Keep the stable Fedora storage API and its security backports while migrating removed securejoin wrappers to their maintained pathrs-lite equivalents.",
+          "before": {
+            "go.podman.io/storage/pkg/archive/changes_linux.go": "ba523837fbcea3d56814ae25fbb96080759656a0daa1adda4a1197f04bd56229",
+            "go.podman.io/storage/pkg/chunked/storage_linux.go": "ea7f7a9a8630b716dcc3a8cde8a05a7781e5993ff1f6b31ef61887d625be0a11",
+            "go.podman.io/storage/userns.go": "ffc8f20ae4a63f74692b8a700888f5f50ef8a2d72bf1bab6d8a5088c797d6f0c"
+          },
+          "after": {
+            "go.podman.io/storage/pkg/archive/changes_linux.go": "597222460c2eac6479762fdd91ba4d7d5dc7e6bed0f180614af81ed7a7dc9b66",
+            "go.podman.io/storage/pkg/chunked/storage_linux.go": "c93c062a717c9aca99e9f48c6a285573e87bfcf54fbdd510c341a53ec858a37c",
+            "go.podman.io/storage/userns.go": "2ceeaabe019f89cc66e9ad6d11ddb689d01ffaea281723d47114bca6bbbe657b"
+          }
+        },
+        {
+          "file": "go-image-openpgp.patch",
+          "sha256": "3cdc388005fe44a060f23a4510e9b34217032815b295331e373da9012c3943a1",
+          "module": "go.podman.io/image/v5",
+          "version": "v5.39.3",
+          "source": "https://github.com/podman-container-tools/container-libs/commit/28e221c06d2812cab734c44b1adf675809c2a10f",
+          "advisory": "https://pkg.go.dev/vuln/GO-2026-5932",
+          "reason": "Replace the unconditional untrusted OpenPGP parser and Go verification fallback with the maintained ProtonMail implementation, retaining upstream expiry and legacy V3 rejection semantics.",
+          "before": {
+            "go.podman.io/image/v5/signature/mechanism.go": "89a87385d7107a3fc3a732f694d4fd2c8cea2b658ab2286f72057cfa9185de24",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "ae6eb31ebd2fcd0ef7835333696dc8637d6495bb8f7159a01a5ef31f61d7b295"
+          },
+          "after": {
+            "go.podman.io/image/v5/signature/mechanism.go": "7f41f55a1c96cf1a96b970e104dee86afdadd503110c02c3c09c87b39fcaccc7",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "fcdb81afd804f8b43c489d9f103cd540417b343308bfc3ca59d753ddbf319fa2"
+          }
+        }
+      ]
+    },
+    "skopeo": {
+      "module": "github.com/containers/skopeo",
+      "dependencies": [
+        "github.com/go-jose/go-jose/v4",
+        "github.com/klauspost/compress",
+        "github.com/opencontainers/selinux",
+        "github.com/sigstore/fulcio",
+        "go.opentelemetry.io/otel",
+        "golang.org/x/crypto",
+        "golang.org/x/net",
+        "golang.org/x/text",
+        "google.golang.org/grpc",
+        "github.com/moby/sys/user",
+        "go.opentelemetry.io/otel/trace",
+        "github.com/containers/ocicrypt",
+        "github.com/ProtonMail/go-crypto",
+        "github.com/cloudflare/circl"
+      ],
+      "source_review": {
+        "version": "1.22.3",
+        "release": "1.fc44",
+        "spec_sha256": "9e454759e142770fa6d14b1bd5654963eb8ca7033aee90a1999fa9f2c79e17ef",
+        "patches": {},
+        "prep_review": "No Patch sources; prep edits only Makefile install/completion/doc dependencies."
+      },
+      "vendor_patches": [
+        {
+          "file": "go-image-openpgp.patch",
+          "sha256": "3cdc388005fe44a060f23a4510e9b34217032815b295331e373da9012c3943a1",
+          "module": "go.podman.io/image/v5",
+          "version": "v5.39.3",
+          "source": "https://github.com/podman-container-tools/container-libs/commit/28e221c06d2812cab734c44b1adf675809c2a10f",
+          "advisory": "https://pkg.go.dev/vuln/GO-2026-5932",
+          "reason": "Replace the unconditional untrusted OpenPGP parser and Go verification fallback with the maintained ProtonMail implementation, retaining upstream expiry and legacy V3 rejection semantics.",
+          "before": {
+            "go.podman.io/image/v5/signature/mechanism.go": "89a87385d7107a3fc3a732f694d4fd2c8cea2b658ab2286f72057cfa9185de24",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "ae6eb31ebd2fcd0ef7835333696dc8637d6495bb8f7159a01a5ef31f61d7b295"
+          },
+          "after": {
+            "go.podman.io/image/v5/signature/mechanism.go": "7f41f55a1c96cf1a96b970e104dee86afdadd503110c02c3c09c87b39fcaccc7",
+            "go.podman.io/image/v5/signature/mechanism_openpgp.go": "fcdb81afd804f8b43c489d9f103cd540417b343308bfc3ca59d753ddbf319fa2"
+          }
+        }
+      ]
+    }
+  }
+}

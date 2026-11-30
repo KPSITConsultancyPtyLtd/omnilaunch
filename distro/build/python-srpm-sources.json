@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "fedora": 44,
+  "ecosystem": "python",
+  "fedora_key_fingerprint": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+  "packages": [
+    {
+      "name": "python-anyio",
+      "epoch": "0",
+      "version": "4.13.0",
+      "release": "2.fc44",
+      "url": "https://kojipkgs.fedoraproject.org/packages/python-anyio/4.13.0/2.fc44/data/signed/6d9f90a6/src/python-anyio-4.13.0-2.fc44.src.rpm",
+      "size": 265281,
+      "sha256": "1b030337d2687d636cfd493e20108c2dd6733209da14ac9512bd4f82e72d4f3f",
+      "build": {
+        "primary": "python3-anyio",
+        "version": "4.14.2",
+        "release": "0.fc44.omnilaunch.1"
+      }
+    },
+    {
+      "name": "python-pillow",
+      "epoch": "0",
+      "version": "12.3.0",
+      "release": "7.fc44",
+      "url": "https://kojipkgs.fedoraproject.org/packages/python-pillow/12.3.0/7.fc44/data/signed/6d9f90a6/src/python-pillow-12.3.0-7.fc44.src.rpm",
+      "size": 47065250,
+      "sha256": "0bf4bdf6e28f247b7a2824df47dd4c9926dccccb0bbc6a7052cbd40d7b5a0982",
+      "build": {
+        "primary": "python3-pillow",
+        "version": "13.0.0",
+        "release": "0.fc44.omnilaunch.1"
+      }
+    },
+    {
+      "name": "python-certifi",
+      "epoch": "0",
+      "version": "2026.01.04",
+      "release": "1.fc44",
+      "url": "https://kojipkgs.fedoraproject.org/packages/python-certifi/2026.01.04/1.fc44/data/signed/6d9f90a6/src/python-certifi-2026.01.04-1.fc44.src.rpm",
+      "size": 190931,
+      "sha256": "162282c960915ce0d246df6b115b8be205cc2cc0f2cc06ca73e52237ffc90300",
+      "build": {
+        "primary": "python3-certifi",
+        "version": "2026.10.19",
+        "release": "0.fc44.omnilaunch.1"
+      }
+    }
+  ]
+}

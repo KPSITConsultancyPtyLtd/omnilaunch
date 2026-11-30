@@ -1,0 +1,103 @@
+--- a/setup.py
++++ b/setup.py
+@@ -17,7 +17,6 @@
+ import sysconfig
+ import warnings
+ 
+-from pybind11.setup_helpers import ParallelCompile
+ from setuptools import Extension, setup
+ from setuptools.command.build_ext import build_ext
+ 
+@@ -34,8 +33,12 @@
+     _, key, value = sys.argv.pop().split("=", 2)
+     configuration.setdefault(key, []).append(value)
+ 
+-parallel_default = int(configuration.get("parallel", ["0"])[-1])
+-ParallelCompile("MAX_CONCURRENCY", parallel_default).install()
++
++PLATFORM_MINGW = "mingw32" in os.getenv("CC", "")
++parallel_default = int(configuration.get("parallel", ["0"])[-1])
++if not PLATFORM_MINGW:
++    from pybind11.setup_helpers import ParallelCompile
++    ParallelCompile("MAX_CONCURRENCY", parallel_default).install()
+ 
+ 
+ def get_version() -> str:
+@@ -157,9 +160,6 @@
+     pass
+ 
+ 
+-PLATFORM_MINGW = os.name == "nt" and "GCC" in sys.version
+-
+-
+ def _dbg(s: str, tp: str | tuple[str, ...] | None = None) -> None:
+     if DEBUG:
+         if tp:
+@@ -586,7 +586,7 @@
+         #
+         # add platform directories
+ 
+-        if self.disable_platform_guessing:
++        if self.disable_platform_guessing or PLATFORM_MINGW:
+             pass
+ 
+         elif sys.platform == "cygwin":
+@@ -689,7 +689,7 @@
+         # FIXME: check /opt/stuff directories here?
+ 
+         # standard locations
+-        if not self.disable_platform_guessing:
++        if not self.disable_platform_guessing and not PLATFORM_MINGW:
+             _add_directory(library_dirs, "/usr/local/lib")
+             _add_directory(include_dirs, "/usr/local/include")
+ 
+@@ -939,7 +939,7 @@
+                 # Ensure transitive dependencies are linked.
+                 libs.append("Xau")
+             defs.append(("HAVE_XCB", None))
+-        if sys.platform == "win32":
++        if sys.platform == "win32" or PLATFORM_MINGW:
+             libs.extend(["kernel32", "user32", "gdi32"])
+         if struct.unpack("h", b"\0\1")[0] == 1:
+             defs.append(("WORDS_BIGENDIAN", None))
+@@ -954,6 +954,8 @@
+         if feature.get("freetype"):
+             srcs = []
+             libs = ["freetype"]
++            if sys.platform == "win32" or PLATFORM_MINGW:
++                libs.extend(["dl"])
+             defs = []
+             if feature.get("raqm"):
+                 if not feature.want_vendor("raqm"):  # using system Raqm
+@@ -981,7 +983,7 @@
+ 
+         if feature.get("lcms"):
+             libs = [feature.get("lcms")]
+-            if sys.platform == "win32":
++            if sys.platform == "win32" or PLATFORM_MINGW:
+                 libs.extend(["user32", "gdi32"])
+             self._update_extension("PIL._imagingcms", libs)
+         else:
+@@ -1005,8 +1007,9 @@
+         else:
+             self._remove_extension("PIL._avif")
+ 
+-        tk_libs = ["psapi"] if sys.platform in ("win32", "cygwin") else []
+-        self._update_extension("PIL._imagingtk", tk_libs)
++        tk_libs = ["psapi"] if sys.platform in ("win32", "cygwin") or PLATFORM_MINGW else []
++        tk_defs = [('MS_WINDOWS', '1')] if PLATFORM_MINGW else []
++        self._update_extension("PIL._imagingtk", tk_libs, tk_defs)
+ 
+         build_ext.build_extensions(self)
+ 
+--- a/src/libImaging/ImPlatform.h
++++ b/src/libImaging/ImPlatform.h
+@@ -21,7 +21,7 @@
+ #if defined(_WIN32) || defined(__CYGWIN__) /* WIN */
+ 
+ #define WIN32_LEAN_AND_MEAN
+-#include <Windows.h>
++#include <windows.h>
+ 
+ #ifdef __CYGWIN__
+ #undef _WIN64

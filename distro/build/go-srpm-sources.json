@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "fedora": 44,
+  "go_minimum": "1.26.11",
+  "fedora_key_fingerprint": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+  "source": "https://fedoraproject.org/en/security/",
+  "packages": [
+    {
+      "name": "gocryptfs",
+      "version": "2.6.1",
+      "release": "5.fc44",
+      "epoch": "0",
+      "url": "https://kojipkgs.fedoraproject.org/packages/gocryptfs/2.6.1/5.fc44/data/signed/6d9f90a6/src/gocryptfs-2.6.1-5.fc44.src.rpm",
+      "sha256": "047377f2a5b319d96a1e0d6c9d5bf0929c166204bbb5a50b291faf1b08d7c118",
+      "size": 2267311
+    },
+    {
+      "name": "ipp-usb",
+      "version": "0.9.34",
+      "release": "2.fc44",
+      "epoch": "0",
+      "url": "https://kojipkgs.fedoraproject.org/packages/ipp-usb/0.9.34/2.fc44/data/signed/6d9f90a6/src/ipp-usb-0.9.34-2.fc44.src.rpm",
+      "sha256": "a613b216d6b7b926cb5c0ecc966b8adcde53d6a8e876571a34757b4484e2474e",
+      "size": 171758
+    },
+    {
+      "name": "toolbox",
+      "version": "0.3",
+      "release": "4.fc44",
+      "epoch": "0",
+      "url": "https://kojipkgs.fedoraproject.org/packages/toolbox/0.3/4.fc44/data/signed/6d9f90a6/src/toolbox-0.3-4.fc44.src.rpm",
+      "sha256": "a0b23822225266909593d2fe01f7de6fdd1d28ef91f5e70e9457ca8cb9228881",
+      "size": 1529368
+    },
+    {
+      "name": "skopeo",
+      "version": "1.22.3",
+      "release": "1.fc44",
+      "epoch": "1",
+      "url": "https://kojipkgs.fedoraproject.org/packages/skopeo/1.22.3/1.fc44/data/signed/6d9f90a6/src/skopeo-1.22.3-1.fc44.src.rpm",
+      "sha256": "7c83f6d2322414f113b1d5a6ddf020696810f035c001469a936f247a8d3cf7e4",
+      "size": 10327173
+    },
+    {
+      "name": "buildah",
+      "version": "1.43.5",
+      "release": "1.fc44",
+      "epoch": "2",
+      "url": "https://kojipkgs.fedoraproject.org/packages/buildah/1.43.5/1.fc44/data/signed/6d9f90a6/src/buildah-1.43.5-1.fc44.src.rpm",
+      "sha256": "4406a78aeffaf3183dd387494f694b3c8878db5c3a9d36bb12431c6895a22b31",
+      "size": 11152646
+    },
+    {
+      "name": "podman",
+      "version": "5.8.9",
+      "release": "1.fc44",
+      "epoch": "5",
+      "url": "https://kojipkgs.fedoraproject.org/packages/podman/5.8.9/1.fc44/data/signed/6d9f90a6/src/podman-5.8.9-1.fc44.src.rpm",
+      "sha256": "8f02d7349e7f8712c8140aad1346736de274546b45f9b7c50312fd47993d7f44",
+      "size": 20515048
+    }
+  ]
+}

@@ -65,7 +65,8 @@ class IconTests(TmpCase):
     def test_linux_launcher_uses_the_programs_icon(self):
         exe = _write(self.d, "app.exe", pe_with_icon())
         path = shortcuts.create_launcher("Foo", "wine/foo-1", exe)
-        text = open(path).read()
+        with open(path) as f:
+            text = f.read()
         icon_line = [ln for ln in text.splitlines() if ln.startswith("Icon=")][0]
         self.assertTrue(icon_line.endswith("foo.png"), icon_line)
         self.assertTrue(os.path.exists(icon_line[5:]))

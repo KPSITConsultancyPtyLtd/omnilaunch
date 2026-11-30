@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -80,10 +79,8 @@ def putty_window():
 # ---------------------------------------------------------------- Windows installer + tools
 def seven_zip_install_and_use():
     """7-Zip's real installer runs silently, then 7-Zip compresses and extracts through OmniLaunch."""
-    page = provision._fetch("https://www.7-zip.org/download.html").decode("utf-8", "replace")
-    rel = re.search(r'href="(a/7z\d+-x64\.exe)"', page).group(1)
-    installer = os.path.join(work, os.path.basename(rel))
-    provision._fetch("https://www.7-zip.org/" + rel, installer)
+    releases = json.loads(provision._fetch("https://api.github.com/repos/ip7z/7zip/releases"))
+    installer = provision.download_release_asset(releases, [r"^7z\d+-x64\.exe$"], work, require_digest=True)
     r = omni("run", installer, "/S", timeout=900)
     assert r.returncode == 0, f"installer exit {r.returncode}: {r.stderr[-400:]}"
     stop_windows_apps()
@@ -122,10 +119,19 @@ def android_app_routed():
     the real kernel's Android support, which a CI container doesn't have.)"""
     apk = os.path.join(work, "F-Droid.apk")
     provision._fetch("https://f-droid.org/F-Droid.apk", apk)
-    r = omni("run", "--dry-run", apk)
-    text = r.stdout + r.stderr
-    assert r.returncode == 0 and "waydroid" in text.lower() and "org.fdroid.fdroid" in text, text[-400:]
-    return "org.fdroid.fdroid -> Waydroid"
+    from omnilaunch import android, detect, runners
+    info = detect.detect(apk)
+    assert info.package == "org.fdroid.fdroid", f"unexpected package: {info.package}"
+    assert android.waydroid(), "Waydroid executable missing"
+    try:
+        plan = android.plan(info, [])
+    except runners.UnsupportedApp as error:
+        # A pristine OS deliberately downloads Android only when the user opens their first APK.
+        assert error.needs == "android" and not android.waydroid_ready(), str(error)
+        return "org.fdroid.fdroid -> on-demand Waydroid initialization"
+    assert "waydroid" in plan.runner.lower(), plan.runner
+    assert info.package in plan.argv, plan.argv
+    return "org.fdroid.fdroid -> initialized Waydroid"
 
 
 # ---------------------------------------------------------------- Games and the rest
@@ -144,6 +150,7 @@ def doctor_all_green():
     r = omni("doctor")
     text = r.stdout + r.stderr
     print(text, flush=True)
+    assert r.returncode == 0, f"doctor failed: {text[-400:]}"
     return "doctor ran"
 
 

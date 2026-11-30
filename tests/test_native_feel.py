@@ -99,17 +99,18 @@ class AndroidTests(TmpCase):
             lp = runners.plan(detect(apk))
         self.assertEqual(lp.runner, "android (emulator)")
         self.assertEqual(lp.pre[0][0], android.start_emulator_and_wait)
-        self.assertEqual(lp.pre[1][0][1:], ["install", "-r", apk])
-        self.assertEqual(lp.argv[1:5], ["shell", "monkey", "-p", "com.example.hello"])
+        self.assertEqual(lp.pre[1][0][1:], ["-s", android.EMULATOR_SERIAL, "install", "-r", apk])
+        self.assertEqual(lp.argv[1:7], ["-s", android.EMULATOR_SERIAL, "shell", "monkey", "-p", "com.example.hello"])
         self.assertIn("ANDROID_AVD_HOME", lp.env)
         self.assertTrue(any("ARM-only" in n for n in lp.notes))
 
     def test_waydroid_preferred_on_linux(self):
         self.with_tools("waydroid")
-        lp = runners.plan(detect(make_apk(os.path.join(self.d, "a.apk"))))
+        with mock.patch.object(android, "waydroid_ready", return_value=True):
+            lp = runners.plan(detect(make_apk(os.path.join(self.d, "a.apk"))))
+            self.assertNotIn("android", provision.components())
         self.assertEqual(lp.argv[1:], ["app", "launch", "com.example.hello"])
         self.assertEqual(lp.pre[1][0][1:3], ["app", "install"])
-        self.assertNotIn("android", provision.components())
 
     def test_pick_emulator_and_system_image_from_google_index(self):
         self.host("macos", "arm64")
@@ -235,7 +236,8 @@ class ShortcutTests(TmpCase):
         _write(menu, "Foo App.lnk", make_lnk("C:\\Program Files\\Foo App\\foo.exe"))
         _write(menu, "Gone.lnk", make_lnk("C:\\Program Files\\Gone\\gone.exe"))
         envs_meta = os.path.join(root, "omnilaunch.json")
-        open(envs_meta, "w").write('{"app": "/x/setup.exe", "last_used": 1}')
+        with open(envs_meta, "w") as f:
+            f.write('{"app": "/x/setup.exe", "last_used": 1}')
         code, out = quiet(cli.main, ["apps", "scan", "--no-desktop"])
         self.assertEqual(code, 0)
         self.assertIn("+ Foo App", out)
@@ -384,10 +386,19 @@ if __name__ == "__main__":
 class WineServerTests(TmpCase):
     def test_wine_is_told_where_its_server_is(self):
         """Translated (FEX) or linked Wine can't find wineserver by itself."""
-        self.with_tools("wine", "wineserver")
-        lp = runners.plan(detect(_write(self.d, "putty.exe", fake_pe())))
-        self.assertEqual(lp.runner, "wine")
-        self.assertTrue(lp.env.get("WINESERVER", "").endswith("wineserver"))
+        for server_name in ("wineserver", "wineserver64"):
+            with self.subTest(server=server_name):
+                bindir = os.path.join(self.d, server_name)
+                os.makedirs(bindir)
+                wine = _write(bindir, "wine", b"#!/bin/sh\n")
+                server = _write(bindir, server_name, b"#!/bin/sh\n")
+                tools = {"wine": wine, "wineserver": server}
+                with mock.patch.object(runners, "which", side_effect=lambda *names: next(
+                        (tools[name] for name in names if name in tools), None)):
+                    lp = runners.plan(detect(_write(self.d, "putty.exe", fake_pe())))
+                self.assertEqual(lp.runner, "wine")
+                self.assertEqual(lp.argv[0], wine)
+                self.assertEqual(lp.env["WINESERVER"], os.path.realpath(server))
 
 
 class ArmWineTests(TmpCase):

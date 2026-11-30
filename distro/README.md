@@ -1,164 +1,231 @@
 # OmniLaunch OS
 
-A ready-made Linux, based on Fedora Kinoite (KDE Plasma), with OmniLaunch and all of its helpers built in.
-Nothing to set up: double-click a Windows `.exe`/`.msi`, an Android `.apk` or an `.AppImage` and it runs.
+OmniLaunch OS integrates a Fedora Kinoite/KDE desktop, bootc updates and application compatibility
+tools. It targets x86_64 PCs and aarch64 virtual machines. Compatibility, acceleration and performance
+must be validated on the intended hardware.
 
-| Opens | How | PC (x86_64) | ARM (aarch64) |
-|---|---|---|---|
-| Linux apps | natively; Flathub in Discover; other distros' apps via Distrobox | ✓ | ✓ |
-| Windows apps | Wine, with NTSYNC for speed | ✓ | ✓ Intel Wine translated by Box64 (slower) |
-| Windows games | Steam and Proton (umu), Gamescope, MangoHud | ✓ | – (use Wine) |
-| Android apps | Waydroid (Android in a container, full speed) | ✓ | ✓ |
-| macOS apps | – no working translation layer exists for Apple's desktop frameworks | ✗ | ✗ |
-
-Games with kernel-level anti-cheat (Valorant, many competitive shooters) refuse to run under Wine or Proton anywhere.
-
-## Hardware support
-
-- **Kernel and firmware:** the newest Fedora kernel and every firmware package (GPUs, Wi-Fi, audio, CPU microcode).
-  It's rebuilt every week, and installed systems pick it up automatically.
-- **NVIDIA:** NVIDIA's own driver with the open kernel module, for RTX 20-series / GTX 16-series and newer,
-  RTX 50 included. Older NVIDIA cards (GTX 10-series and earlier) aren't supported by this driver.
-- **AMD and Intel graphics:** the latest Mesa, plus hardware video decoding for H.264, HEVC and AV1.
-
-**Secure Boot and NVIDIA:** the NVIDIA driver loads only if it's signed with a key your PC trusts. Until you
-set that up, turn Secure Boot off in the PC's firmware settings (everything else works either way). To set it up:
-
-1. Run `distro/make-secure-boot-key.sh` once.
-2. Add the two values it prints as repository secrets `MOK_KEY` and `MOK_CERT`.
-3. After the next build, run `omnilaunch-os enroll-key` on the PC and restart.
-
-- **Also included:** printer drivers (HP, Epson, Brother, Samsung and more) and network scanners, GPU
-  compute (OpenCL), game-controller support, fingerprint readers, and fonts that match Microsoft Office's,
-  so documents keep their layout.
-
-## Apps, ready to use
-
-After the first start, OmniLaunch OS installs these from Flathub in the background (a notification says
-when they're ready). Each updates itself and can be removed in Discover. An app you remove stays removed.
-The full set is a few GB; to skip the creative suite and games, run `omnilaunch-os apps essential`
-(`omnilaunch-os apps full` brings them back; switching never removes anything).
-
-| For | App | Instead of |
+| Applications | x86_64 | aarch64 |
 |---|---|---|
-| Web, email | Firefox, Thunderbird | Chrome, Outlook |
-| Office | LibreOffice (opens Word, Excel, PowerPoint files) | Microsoft Office |
-| PDFs | Okular (read, fill in forms, sign, annotate) | Acrobat Reader |
-| Photo editing | GIMP | Photoshop |
-| Painting | Krita | Photoshop / Fresco |
-| Vector graphics | Inkscape | Illustrator |
-| RAW photos | darktable | Lightroom |
-| Video editing | Kdenlive | Premiere Pro |
-| 3D and motion | Blender | After Effects, Dimension |
-| Page layout | Scribus | InDesign |
-| Audio editing | Audacity | Audition |
-| Recording and streaming | OBS Studio | – |
-| Video conversion | HandBrake | Media Encoder |
-| Everyday | VLC (videos), Elisa (music), Gwenview (photos), Kate (text), Ark (archives), KCalc, KeePassXC (passwords), LocalSend (like AirDrop) | |
-| Games (PC) | Steam, Heroic (Epic, GOG, Amazon), ProtonUp-Qt | |
+| Native Linux and Flatpak | Native execution | Native ARM execution |
+| Windows applications | Wine | Intel Wine through Box64/FEX, with translation overhead |
+| Windows games | Steam/Proton, Gamescope and MangoHud | Wine where the application and graphics stack support it |
+| Android APKs | Waydroid; supported app architectures | Waydroid; supported app architectures |
+| macOS desktop applications | Unsupported | Unsupported |
 
-**Default apps** are set for every common file type: Firefox for links, Thunderbird for email, LibreOffice
-for Office files, Okular for PDFs, Gwenview for photos, VLC for video and music, GIMP for `.psd`,
-Inkscape for `.svg` and `.ai`, darktable for camera RAW files, Ark for archives, and OmniLaunch for
-Windows and Android apps. To change them:
+Some DRM, anti-cheat, drivers and Windows kernel facilities are unsupported. OmniLaunch cannot guarantee
+that every application will run. See [production acceptance](../docs/production-readiness.md).
 
-- **App menu → Default Apps** sets the browser, email, file manager, terminal and so on.
-- **App menu → Default Apps for File Types** sets any kind of file. Or right-click a file → **Open With →
-  Other Application**, pick one, and tick **Remember**.
+## Install a verified release
 
-**More apps:** open **Discover**, the app store, and search. It installs Linux apps from Flathub, and
-updates them. Windows `.exe` and Android `.apk` files just open with a double-click. From a terminal,
-`omnilaunch-os install <name>` does the same as Discover.
+Use a successful **main-branch** run of [the distro workflow](https://github.com/KPSITConsultancyPtyLtd/omnilaunch/actions/workflows/distro.yml).
+The `OmniLaunch-OS-x86_64` and `OmniLaunch-OS-aarch64` artifacts are retained for 14 days. Each contains
+an ISO, a SHA-256 checksum file and a Sigstore verification bundle. Review images have installation
+disabled and are not published as release artifacts.
 
-## Get it
+Before writing an ISO to removable media, use a trusted [Cosign installation](https://docs.sigstore.dev/cosign/system_config/installation/)
+to verify its checksum signature, then check the ISO bytes:
 
-GitHub builds it: **Actions → distro → the latest run → Artifacts**. There's one `.iso` (about 5–6 GB) per
-CPU type, kept for a day. **Run workflow** builds a fresh one.
+```sh
+cosign verify-blob \
+  --certificate-identity 'https://github.com/KPSITConsultancyPtyLtd/omnilaunch/.github/workflows/distro.yml@refs/heads/main' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  --bundle OmniLaunch-OS-x86_64.iso.sha256.sigstore.json \
+  OmniLaunch-OS-x86_64.iso.sha256
+sha256sum --check OmniLaunch-OS-x86_64.iso.sha256
+```
 
-Installing downloads OmniLaunch OS from `ghcr.io/kpsitconsultancyptyltd/omnilaunch-os`, so it needs
-internet. The package must be **public**: GitHub → your profile → Packages → omnilaunch-os → Package settings
-→ Change visibility. Making it public also makes the OmniLaunch code inside the image visible to anyone.
+Use the aarch64 filenames for ARM. On macOS, `shasum -a 256 -c` checks the checksum file. Stop if either
+verification fails. [Sigstore's verification guide](https://docs.sigstore.dev/cosign/verifying/verify/)
+describes certificate identity and issuer checks.
 
-- **PC (Intel/AMD):** write `OmniLaunch-OS-x86_64.iso` to a USB stick (8 GB or larger) with
-  [Fedora Media Writer](https://fedoraproject.org/workstation/download) or balenaEtcher, then boot from it.
-  It starts a live session you can try, and **Install to Hard Drive** installs it.
-- **Try it on a Mac first:** run `OmniLaunch-OS-aarch64.iso` in [UTM](https://mac.getutm.app). Choose
-  **Virtualize → Linux**, select the ISO, and give it 4 GB+ RAM and a 30 GB disk.
-- **Apple Silicon Mac, for real (experimental):** Macs can't boot the USB. Install
-  [Fedora Asahi Remix](https://asahilinux.org) first (KDE edition), then in it:
+- **Intel/AMD PC:** write the verified x86_64 ISO to a sufficiently large USB drive with
+  [Fedora Media Writer](https://fedoraproject.org/workstation/download), boot its UEFI entry, try the live
+  desktop, then select **Install to Hard Drive**.
+- **Apple Silicon VM:** use aarch64 with [UTM](https://mac.getutm.app/), **Virtualize → Linux**, and at
+  least 4 GB RAM/30 GB disk. Applications may need more resources.
+- **Apple Silicon hardware:** this generic ISO is not a native Mac installer. The separate
+  [Fedora Asahi Remix](https://asahilinux.org/) layering path is experimental:
 
   ```sh
-  git clone https://github.com/KPSITConsultancyPtyLtd/omnilaunch && cd omnilaunch
+  git clone https://github.com/KPSITConsultancyPtyLtd/omnilaunch
+  cd omnilaunch
   ./distro/install-on-fedora.sh
   ```
 
-## Living with it
+Installation requires network access to GHCR and Sigstore verification services. Publication checks
+anonymous image access. The installer re-verifies its exact image digest before installation; moving
+a registry tag cannot substitute another image.
 
-Updates download in the background every day and take effect when you restart. Your files and apps stay.
-If an update misbehaves, pick the previous version in the boot menu, or run `omnilaunch-os rollback`.
+## First start and applications
+
+The `essential` default installs everyday Flathub applications for email, office, PDFs, media, text,
+archives, passwords and device sharing. Firefox comes with the base desktop. Creative applications and
+optional game launchers are selected by the `full` profile.
 
 ```sh
-omnilaunch-os status      # version, kernel, and whether an update is waiting
-omnilaunch-os update      # get the newest version now
-omnilaunch-os rollback    # back to the previous version
-omnilaunch-os apps        # app store, and how app setup is going
-omnilaunch-os defaults    # choose default apps
+omnilaunch-os apps                         # progress and Discover
+omnilaunch-os apps-profile full            # also select creative/gaming applications
+omnilaunch-os apps-profile essential       # select the everyday set
+omnilaunch-os apps-profile none            # stop automatic first-run app installation
+omnilaunch-os install org.gimp.GIMP         # install one application
 ```
 
-## How it's built
+Changing profiles never removes applications. Remove unwanted applications in Discover; the installation
+ledger remembers that choice. `none` does not disable security updates for applications already installed.
+Downloads retry after failure, completed installs are preserved, and overlapping invocations leave the
+already-running installer in control.
+Check `/var/lib/omnilaunch-os/apps-status` or `journalctl -u omnilaunch-os-apps.service` for progress.
 
-`Containerfile` builds the OS as a bootable container (bootc), in three stages:
+Default applications are selected only when their desktop files exist, including Flatpak exports.
+Unrelated MIME associations are retained. Change them in **Default Apps** or **Default Apps for File Types**.
 
-1. `build/kernel.sh` installs the newest kernel and firmware.
-2. `build/nvidia-kmod.sh` builds the NVIDIA driver for exactly that kernel.
-3. `build/drivers.sh` (NVIDIA, codecs) and `build/install-layer.sh` (Wine, Proton, Waydroid, Steam,
-   OmniLaunch, updates) finish the image. `install-layer.sh` is the same recipe `install-on-fedora.sh` uses.
+Waydroid starts when an Android app needs it. Initial image setup downloads Android and participates in
+the launcher's consent flow; the container is not started on every boot.
 
-The rest:
+## Hardware and Secure Boot
 
-- `Containerfile.live` plus `live/` make the live USB system and its installer.
-  [Titanoboa](https://github.com/ublue-os/titanoboa) turns them into the `.iso`.
-- `build/check.sh` is what CI verifies in every image before publishing it.
+Each image builds its NVIDIA module for the included Fedora kernel. Mesa remains available for AMD/Intel,
+and Nouveau provides fallback. Before the display manager starts, `omnilaunch-os-graphics.service` tries
+NVIDIA and explicitly tries Nouveau for NVIDIA display devices that remain unbound. This does not guarantee
+acceleration on every GPU.
 
-## Security
+A custom NVIDIA module needs a trusted signing certificate to load with Secure Boot enabled:
 
-**What's protected:**
+1. Generate keys on a trusted machine with `./distro/make-secure-boot-key.sh`.
+2. Follow its instructions to upload `MOK_KEY.base64` and `MOK_CERT.base64` as repository secrets
+   `MOK_KEY` and `MOK_CERT`. Keep the private output directory out of git.
+3. Build the release. Incomplete, mismatched or expired keys are rejected; the resulting module's actual
+   cryptographic signature is checked against the certificate.
+4. Run `omnilaunch-os enroll-key` on the installed machine and complete MOK enrollment at reboot.
 
-- **Updates:**
-  - The OS updates itself daily, and you can roll back from the boot menu.
-  - Flathub apps get security updates daily too, not only when you open Discover.
-  - Once you've set up a signing key (below), installed systems accept only OS updates signed with it.
-- **Firewall:** on, refusing incoming connections, except for finding printers and devices, file sharing,
-  KDE Connect, LocalSend and Steam Remote Play. Fedora's desktop default allows every port above 1024.
-- **Downloaded apps:** OmniLaunch asks before opening a Windows, Android or Linux app downloaded from the
-  internet, the way macOS and Windows do for their own apps, and remembers your answer.
-- **Where software comes from:**
-  - Fedora and RPM Fusion packages are signature-checked. RPM Fusion's own setup packages are checked
-    against its keys from Fedora's `distribution-gpg-keys`.
-  - Wine and umu-launcher must match the SHA-256 GitHub publishes for them.
-  - Android SDK files must match the checksums in Google's index.
-- **Build pipeline:**
-  - Every GitHub Action is pinned to an exact commit, and so is Titanoboa, the ISO builder.
-  - Each job's token has only the permissions it needs, and isn't left on the build machine.
-  - Every script is syntax-checked, and every image passes `build/check.sh`, before anything is published.
+Without a configured key, the build identifies the NVIDIA module as unsigned. Secure Boot can block it;
+Nouveau fallback is attempted while Secure Boot remains enabled. Validate the driver and acceleration on
+the actual machine before deploying graphics workloads.
 
-**Signing your images (recommended):**
+```sh
+omnilaunch-os status
+mokutil --sb-state
+journalctl -b -u omnilaunch-os-graphics.service
+```
 
-1. Run `./distro/make-signing-key.sh` on your Mac (needs `brew install cosign`).
-2. Commit `distro/signing/cosign.pub`.
-3. Add the `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD` repository secrets.
+Firmware, codecs, printers, scanners and controller packages come from Fedora/RPM Fusion. Package
+inclusion does not establish support for every device. See the [hardware acceptance matrix](../docs/performance.md).
 
-From then on, every image is signed and verified in CI, and the build refuses to publish an unsigned one.
-Installed systems switch to signature-checked updates on their first start. (The installer itself can't
-check signatures, so the switch happens just after installing.)
+## Updates and rollback
 
-**Known limits:**
+The daily updater resolves its architecture-specific channel once, verifies the production signature
+and platform, then stages that immutable digest through bootc while retaining the rollback deployment.
+Restart to use the new deployment. Flatpak apps receive separate daily updates.
 
-- **Wine isn't a sandbox.** A Windows app can read and change your files, like an app you install
-  normally. Only open apps you trust.
-- **NVIDIA and Secure Boot.** The driver loads only with Secure Boot off, or after enrolling a signing key
-  (see Hardware support). Nouveau stays disabled, because NVIDIA's driver can't load if nouveau takes the
-  card first. So NVIDIA cards older than RTX 20 / GTX 16, and any NVIDIA card while Secure Boot blocks
-  the driver, run on basic graphics.
-- **The live USB runs SELinux in permissive mode,** because files in the image carry no SELinux labels.
-  The installed system enforces SELinux.
+```sh
+omnilaunch-os status
+omnilaunch-os update
+omnilaunch-os rollback
+journalctl -u omnilaunch-os-update.service
+```
+
+Use `omnilaunch-os update` to follow new releases: plain `bootc upgrade` on a digest-pinned deployment
+does not follow the OmniLaunch channel. Requesting `omnilaunch-os rollback` also pauses automatic OS
+updates so the daily timer cannot reinstall the release being recovered from. The pause persists across
+reboots and remains in place if rollback or a subsequent update fails. `omnilaunch-os status` shows the
+pause; a successful `omnilaunch-os update` explicitly resumes the channel. Flatpak updates continue.
+This hold is enforced by releases carrying the new updater. Historical rollback targets that predate it
+do not honor the pause marker. Boot such a recovery target with networking disconnected, then run
+`sudo systemctl disable --now omnilaunch-os-update.timer` before reconnecting. Verify the selected rollback
+target's updater behavior during acceptance testing; new source changes cannot retrofit an old deployment.
+Rollback changes the OS deployment, not application data or
+database migrations. Maintain backups for important workloads.
+
+## Release trust and build gates
+
+[`signing/trust.json`](signing/trust.json) commits the exact repository, GitHub workflow identity and
+OIDC issuer. Signing uses short-lived GitHub identity credentials and Sigstore; this pipeline does not
+need a long-lived Cosign private key. Verification requires the expected digest, CPU architecture and
+**production** annotation. Review-branch signatures and unpromoted candidate signatures are insufficient.
+
+Standalone Cosign performs verification because native containers/image Fulcio currently does not accept
+the GitHub URI certificate identity. After verification, the installer imports the **verified immutable
+digest** using `ostreecontainer --no-signature-verification`. That transport flag follows the mandatory
+`%pre --erroronfail` Cosign check; never remove that check or replace the digest with a tag. See
+[containers/image](https://github.com/podman-container-tools/container-libs/blob/main/image/signature/fulcio_cert.go) and
+[bootc documentation](https://bootc-dev.github.io/bootc/).
+
+Release stages:
+
+1. Build both architectures from one source revision; validate packages, kernel/modules and real
+   Windows/Linux/Android application scenarios.
+2. Require current Fedora security advisories to be applied. Produce SBOMs and vulnerability reports;
+   fixable high/critical findings in Trivy-supported components fail the build. Trivy does not provide
+   Fedora RPM vulnerability coverage, so the vendor advisory gate is separate. Mounted-filesystem scans
+   include RPM-owned Go binaries and preserve raw OCI findings, package inventory and binary provenance.
+3. Publish immutable candidate digests and sign them with a candidate annotation.
+4. Build each ISO from that exact digest and boot the actual ISO through UEFI. Guest health requires
+   the display manager, OmniLaunch and **SELinux enforcing**.
+5. Require both architecture jobs to pass, sign the production release and move update channels.
+   An older build cannot replace a newer main revision.
+
+Review jobs use read-only permissions and no module-signing secrets. They boot a local validation ISO
+whose installer is disabled, and retain logs rather than publishing an installer. KVM is used when
+available; CPU emulation otherwise runs the boot gate rather than silently skipping it. A failed review
+container-engine or security gate remains failed while independent diagnostics continue; main release jobs stop
+before publication when security validation fails.
+
+Actions, Cosign, Trivy, Titanoboa and the ISO-builder image use pinned commits/versions/digests. Fedora
+updates remain intentional inputs to weekly security rebuilds. Hardware certification is separate from
+CI: see [production acceptance](../docs/production-readiness.md).
+
+## Build and inspect an image locally
+
+Use a disposable native Linux build host for the target architecture, with Podman, Skopeo, Python 3,
+curl, sudo and enough free disk space for the source RPMs, build tools and multiple OS image copies.
+The package test stage requires `/dev/fuse`; it runs Fedora's original checks as an unprivileged build
+user, with FUSE mounting permitted only in that separate build invocation. Signing keys are not used
+there. The final OS build consumes the resulting packages through a read-only additional context.
+
+From the repository root:
+
+```sh
+work=$(mktemp -d /var/tmp/omnilaunch-build.XXXXXX)
+mkdir "$work/tmp"
+bash distro/ci/build-rpms.sh "$work"
+sudo podman build --build-context "go-security=$work/go-security" \
+    -t localhost/omnilaunch-os:latest -f distro/Containerfile .
+bash distro/ci/rechunk-image.sh localhost/omnilaunch-os:latest "$work" "$work/rechunk"
+sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" \
+    localhost/omnilaunch-os:latest bash /check.sh
+bash distro/ci/scan-image.sh localhost/omnilaunch-os:latest "$work/security"
+```
+
+The reviewed Go source package versions and dependency security floors are in
+[`build/go-srpm-sources.json`](build/go-srpm-sources.json) and
+[`build/go-remediation.json`](build/go-remediation.json). The Python source package pins are in
+[`build/python-srpm-sources.json`](build/python-srpm-sources.json). Each original source RPM must match its SHA-256,
+Fedora signature and expected version. The build preserves Fedora packaging, service integration and
+available upstream checks, and makes Pillow's pytest failures fatal. Python release upgrades retain
+Fedora's native libraries and system certificate bundle. New Fedora packages retain normal RPM upgrade
+precedence when they reach the reviewed versions. The source
+artifacts include the patched SRPMs, specs, dependency records and logs. Cosign is rebuilt from its
+checksum-verified upstream module with the patched Go compiler and its verification unit tests.
+
+The final conversion uses the signed, pinned upstream Chunkah builder to export the merged active
+filesystem as plain bootc OCI. It checks active file bytes, modes, ownership, relevant extended
+attributes and image configuration before accepting the result. This prevents replaced executables
+from remaining in an inherited OSTree object store. Bootc derives SELinux labels from the retained
+policy during installation; live ISO assembly explicitly relabels and tests enforcing mode. See
+[Chunkah's bootc conversion](https://github.com/coreos/chunkah#compatibility-with-bootable-bootc-images)
+and [bootc's SELinux requirements](https://bootc.dev/bootc/bootc-compatible-images.7.html#selinux).
+
+These commands produce a local image and reports. Release publication additionally requires the
+workflow's compatibility, signing, both-architecture ISO boot and promotion gates described above.
+
+## Security boundaries
+
+Wine prefixes do not sandbox applications. X11 clients share access to the desktop session. The Box64
+container runner shares the user's home for Windows file integration. Reduced container capabilities do
+not remove those permissions; only run trusted applications.
+
+Helper downloads require publisher checksums and validated archive extraction. Fedora/RPM Fusion
+downloads are signature-checked. Modified RPMs are OmniLaunch builds derived from those verified
+sources, with recorded patch and output digests; the release signature authenticates the final OS image.
+The firewall limits unsolicited inbound connections while allowing the
+configured desktop-sharing services. Never include signing keys or credentials in bug reports or logs.

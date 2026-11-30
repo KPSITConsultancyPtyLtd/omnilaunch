@@ -1,0 +1,83 @@
+Subject: gocryptfs: log rendered messages without interpreting them as formats
+
+Backport the seven non-constant-format corrections from upstream commit
+4762992b706a9d1950a86248720199ae8cd5d3e5. Keep the original unit tests and vet
+checks enabled with the fixed Go compiler. The upstream commit's unrelated
+constant-string logging conversions are deliberately not included.
+
+Upstream: https://github.com/rfjakob/gocryptfs/commit/4762992b706a9d1950a86248720199ae8cd5d3e5
+Base: Fedora gocryptfs-2.6.1-5.fc44 signed SRPM
+
+--- a/init_dir.go
++++ b/init_dir.go
+@@ -68,7 +68,7 @@
+ 			os.Exit(exitcodes.CipherDir)
+ 		}
+ 		if !args.xchacha && !stupidgcm.HasAESGCMHardwareSupport() {
+-			tlog.Info.Printf(tlog.ColorYellow +
++			tlog.Info.Println(tlog.ColorYellow +
+ 				"Notice: Your CPU does not have AES-GCM acceleration. Consider using -xchacha for better performance." +
+ 				tlog.ColorReset)
+ 		}
+--- a/main.go
++++ b/main.go
+@@ -120,7 +120,7 @@
+ 		tlog.Fatal.Println(err)
+ 		os.Exit(exitcodes.WriteConf)
+ 	}
+-	tlog.Info.Printf(tlog.ColorGreen + "Password changed." + tlog.ColorReset)
++	tlog.Info.Println(tlog.ColorGreen + "Password changed." + tlog.ColorReset)
+ }
+ 
+ func main() {
+--- a/masterkey.go
++++ b/masterkey.go
+@@ -26,7 +26,7 @@
+ 	}
+ 	tlog.Info.Printf("Using explicit master key.")
+ 	if !fromStdin {
+-		tlog.Info.Printf(tlog.ColorYellow +
++		tlog.Info.Println(tlog.ColorYellow +
+ 			"THE MASTER KEY IS VISIBLE VIA \"ps ax\" AND MAY BE STORED IN YOUR SHELL HISTORY!\n" +
+ 			"ONLY USE THIS MODE FOR EMERGENCIES" + tlog.ColorReset)
+ 	}
+@@ -53,7 +53,7 @@
+ 	// "-zerokey"
+ 	if args.zerokey {
+ 		tlog.Info.Printf("Using all-zero dummy master key.")
+-		tlog.Info.Printf(tlog.ColorYellow +
++		tlog.Info.Println(tlog.ColorYellow +
+ 			"ZEROKEY MODE PROVIDES NO SECURITY AT ALL AND SHOULD ONLY BE USED FOR TESTING." +
+ 			tlog.ColorReset)
+ 		return make([]byte, cryptocore.KeyLen)
+--- a/mount.go
++++ b/mount.go
+@@ -412,7 +412,7 @@
+ 	mOpts := &fuseOpts.MountOptions
+ 	opts := make(map[string]string)
+ 	if args.allow_other {
+-		tlog.Info.Printf(tlog.ColorYellow + "The option \"-allow_other\" is set. Make sure the file " +
++		tlog.Info.Println(tlog.ColorYellow + "The option \"-allow_other\" is set. Make sure the file " +
+ 			"permissions protect your data from unwanted access." + tlog.ColorReset)
+ 		mOpts.AllowOther = true
+ 		// Make the kernel check the file permissions for us
+--- a/internal/syscallcompat/quirks.go
++++ b/internal/syscallcompat/quirks.go
+@@ -18,5 +18,5 @@
+ )
+ 
+ func logQuirk(s string) {
+-	tlog.Info.Printf(tlog.ColorYellow + "DetectQuirks: " + s + tlog.ColorReset)
++	tlog.Info.Println(tlog.ColorYellow + "DetectQuirks: " + s + tlog.ColorReset)
+ }
+--- a/internal/tlog/log.go
++++ b/internal/tlog/log.go
+@@ -73,7 +73,7 @@
+ 		return
+ 	}
+ 	msg := trimNewline(fmt.Sprintf(format, v...))
+-	l.Logger.Printf(l.prefix + msg + l.postfix)
++	l.Logger.Print(l.prefix + msg + l.postfix)
+ 	if l.Wpanic {
+ 		l.Logger.Panic(wpanicMsg + msg)
+ 	}

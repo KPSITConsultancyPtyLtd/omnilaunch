@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import mmap
 import os
 import re
 import plistlib
 import struct
+import stat
 import zipfile
 from dataclasses import dataclass
 from enum import Enum
@@ -58,14 +58,10 @@ def looks_like_game(path: str) -> bool:
     if f"{stem}_data" in names:
         return True                                   # Unity games keep their assets in <name>_Data
     try:
-        with open(path, "rb") as f:
-            if os.fstat(f.fileno()).st_size == 0:
-                return False
-            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-            try:
-                return GAME_LIBRARIES.search(data) is not None
-            finally:
-                data.close()
+        with open_regular(path) as f:
+            # Routing is a hint, not an antivirus scan. Do not page through a multi-gigabyte
+            # executable on every launch merely to choose Wine versus Proton.
+            return GAME_LIBRARIES.search(f.read(16 * 1024 * 1024)) is not None
     except (OSError, ValueError):
         return False
 
@@ -82,6 +78,18 @@ FAT_MAGIC = b"\xca\xfe\xba\xbe"
 FAT_MAGIC_64 = b"\xca\xfe\xba\xbf"
 WINDOWS_EXTS = (".msi", ".bat", ".cmd", ".lnk")
 ARCHIVE_EXTS = (".dmg", ".pkg", ".zip", ".7z", ".tar.gz", ".tgz", ".tar.xz")
+
+
+def open_regular(path: str):
+    """Open input without waiting on a named pipe, then validate the opened file itself."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Applications and their metadata must be regular files")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def detect(path: str) -> AppInfo:
@@ -102,8 +110,11 @@ def detect(path: str) -> AppInfo:
             return info
         return AppInfo(path, path, Platform.UNKNOWN, kind="directory")
 
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise ValueError("Applications must be regular files or .app bundles, not devices or named pipes")
+
     try:
-        with open(path, "rb") as f:
+        with open_regular(path) as f:
             head = f.read(65536)  # large enough for PE headers behind big DOS stubs
     except OSError as e:
         return AppInfo(path, path, Platform.UNKNOWN, kind=f"unreadable ({e.strerror})")
@@ -118,7 +129,7 @@ def detect(path: str) -> AppInfo:
             return _macho(path, head)
         if head[:4] in (FAT_MAGIC, FAT_MAGIC_64) and _looks_like_fat_macho(head):
             return _fat_macho(path, head)
-    except (struct.error, IndexError):
+    except (struct.error, IndexError, ValueError):
         return AppInfo(path, path, Platform.UNKNOWN, kind="truncated or corrupt binary")
 
     if head.startswith(b"#!"):
@@ -244,7 +255,7 @@ GUI_LIBRARIES = (b"libX11.so", b"libxcb.so", b"libgtk-", b"libQt5", b"libQt6", b
 def _links_gui_libraries(path: str, limit: int = 8 * 1024 * 1024) -> bool:
     """Cheap check: GUI apps name their windowing libraries in the binary's dynamic section."""
     try:
-        with open(path, "rb") as f:
+        with open_regular(path) as f:
             data = f.read(limit)
     except OSError:
         return False
@@ -301,18 +312,27 @@ def _looks_like_fat_macho(head: bytes) -> bool:
 def _macos_bundle_executable(bundle: str) -> str | None:
     plist = os.path.join(bundle, "Contents", "Info.plist")
     name = None
-    if os.path.exists(plist):
+    if os.path.realpath(plist).startswith(os.path.realpath(bundle) + os.sep):
         try:
-            with open(plist, "rb") as f:
-                name = plistlib.load(f).get("CFBundleExecutable")
-        except Exception:
+            with open_regular(plist) as f:
+                data = f.read(8 * 1024 * 1024 + 1)
+            if len(data) <= 8 * 1024 * 1024:
+                name = plistlib.loads(data).get("CFBundleExecutable")
+        except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
             pass
     macos_dir = os.path.join(bundle, "Contents", "MacOS")
-    if name and os.path.exists(os.path.join(macos_dir, name)):
-        return os.path.join(macos_dir, name)
+
+    def executable(candidate: str) -> bool:
+        return (os.path.isfile(candidate)
+                and os.path.realpath(candidate).startswith(os.path.realpath(bundle) + os.sep))
+
+    if isinstance(name, str) and name and name not in (".", "..") and "/" not in name and "\\" not in name:
+        candidate = os.path.join(macos_dir, name)
+        if executable(candidate):
+            return candidate
     if os.path.isdir(macos_dir):
         files = sorted(f for f in os.listdir(macos_dir)
-                       if os.path.isfile(os.path.join(macos_dir, f)))
+                       if executable(os.path.join(macos_dir, f)))
         if files:
             return os.path.join(macos_dir, files[0])
     return None

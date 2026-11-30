@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, desktop, envs, provision, runners, trust, vms
+from . import __version__, desktop, envs, runners, trust, vms
 from .detect import detect
 from .runners import RUNNERS, UnsupportedApp, plan, which
 
@@ -97,16 +97,21 @@ def main(argv: list[str] | None = None) -> int:
         argv, passthrough = argv[:cut], argv[cut + 1:]
 
     ns = p.parse_args(argv)
-    if ns.cmd not in (None, "info", "doctor"):
-        try:
-            runners.ensure_private_data_dir()      # app environments hold personal data
-        except OSError:
-            pass
-    if ns.cmd == "info":
-        return _info(ns.app)
     if ns.cmd == "run":
         _absorb_trailing_flags(ns)
         ns.args += passthrough
+    read_only = (ns.cmd in (None, "info", "doctor") or getattr(ns, "dry_run", False)
+                 or getattr(ns, "envs_cmd", None) == "list" or getattr(ns, "apps_cmd", None) == "list"
+                 or getattr(ns, "vm_cmd", None) == "show" or (ns.cmd == "setup" and not ns.component))
+    if not read_only:
+        try:
+            runners.ensure_private_data_dir()      # app environments hold personal data
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 4
+    if ns.cmd == "info":
+        return _info(ns.app)
+    if ns.cmd == "run":
         return _run(ns)
     if ns.cmd == "doctor":
         return _doctor()
@@ -160,6 +165,9 @@ def _info(app: str) -> int:
     except FileNotFoundError:
         print(f"error: no such file: {app}", file=sys.stderr)
         return 2
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(f"App:       {i.path}")
     if i.executable != i.path:
         print(f"Binary:    {i.executable}")
@@ -201,7 +209,10 @@ def _run(ns: argparse.Namespace) -> int:
             break
         except FileNotFoundError:
             return _fail(f"no such file: {ns.app}", "", gui, 2)
+        except (OSError, ValueError) as e:
+            return _fail(str(e), "", gui, 2)
         except UnsupportedApp as e:
+            from . import provision
             # A helper is missing: offer to install it, then try again (once per helper).
             if e.needs and e.needs not in offered and not ns.dry_run:
                 offered.add(e.needs)
@@ -229,7 +240,10 @@ def _run(ns: argparse.Namespace) -> int:
         print(f"[omnilaunch] not opened: {info.path} came from the internet and wasn't approved", file=sys.stderr)
         return 1
     if lp.prefix:
-        envs.record_launch(lp.prefix, info.path)
+        try:
+            envs.record_launch(lp.prefix, info.path)
+        except (OSError, ValueError) as exc:
+            return _fail(f"cannot prepare this environment: {exc}", "", gui, 4)
     for step, required in lp.pre:
         try:
             if callable(step):
@@ -238,7 +252,11 @@ def _run(ns: argparse.Namespace) -> int:
                 ok = bool(step())
             else:
                 ok = (subprocess.run(step) if required else runners.run_collect(step)).returncode == 0
-        except (OSError, subprocess.SubprocessError):
+        except UnsupportedApp as error:
+            if required:
+                return _fail(str(error), error.hint, gui, 4)
+            ok = False
+        except (OSError, ValueError, subprocess.SubprocessError):
             ok = False
         if required and not ok:
             what = step.__doc__ if callable(step) else " ".join(step)
@@ -301,6 +319,7 @@ def _quote(argv: list) -> str:
 
 
 def _doctor() -> int:
+    from . import provision
     os_name = {"macos": "macOS"}.get(runners.HOST_OS, runners.HOST_OS.capitalize())
     print(f"OmniLaunch {__version__} - {os_name} on {runners.HOST_ARCH}, Python {sys.version.split()[0]}\n")
     wine = runners.find_wine()
@@ -398,6 +417,7 @@ def _envs(ns: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 
 def _setup(ns: argparse.Namespace) -> int:
+    from . import provision
     comps = provision.components()
     if not ns.component:
         if not comps:
@@ -530,7 +550,7 @@ def _apps(ns: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if ns.apps_cmd != "scan":
         parser.print_help()
         return 0
-    windows_envs = [e for e in envs.list_envs() if e.name.split("/")[0] in ("wine", "proton", "box64")]
+    windows_envs = [e for e in envs.list_envs(include_size=False) if e.name.split("/")[0] in ("wine", "proton", "box64")]
     if ns.env:
         windows_envs = [e for e in windows_envs if e.name == ns.env.strip("/")]
         if not windows_envs:

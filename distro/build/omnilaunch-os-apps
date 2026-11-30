@@ -2,23 +2,46 @@
 # Installs OmniLaunch OS's chosen apps from Flathub, in the background, after the first start (and any
 # new ones a later OmniLaunch OS version adds). Each app is installed once: one the user removes stays
 # removed. Apps that fail (no internet, say) are tried again at the next start.
-set -uo pipefail
+set -euo pipefail
+umask 022
 list=/usr/share/omnilaunch-os/apps.list
 state=/var/lib/omnilaunch-os
 installed=$state/apps-installed
 status=$state/apps-status
 arch=$(uname -m)
-# Which apps: "full" (default: everything in the list) or "essential" (skips sections marked [optional],
-# the large creative and games downloads). Set by writing the word to /etc/omnilaunch-os/apps-profile.
-profile=$(tr -d '[:space:]' < /etc/omnilaunch-os/apps-profile 2>/dev/null || true)
-profile=${profile:-full}
-case "$profile" in essential|full) ;; *) echo "Unknown apps profile '$profile' (use essential or full)" >&2; exit 2 ;; esac
+# The default keeps the first start small. Optional creative/gaming apps are opt-in with
+# `omnilaunch-os apps full`; `none` leaves app installation entirely to the user.
+profile=essential
+if [[ -f /etc/omnilaunch-os/apps-profile ]]; then
+    profile=$(tr -d '[:space:]' < /etc/omnilaunch-os/apps-profile)
+fi
+case "$profile" in essential|full|none) ;; *) echo "Unknown apps profile '$profile' (use essential, full or none)" >&2; exit 2 ;; esac
 section=essential
 mkdir -p "$state"
+[[ ! -L $state && ! -L $installed && ! -L $status && ! -L $state/apps.lock ]] || {
+    echo "Refusing symbolic links in the app setup state" >&2; exit 1;
+}
+# Manual restarts and the boot service can overlap. One process owns both the ledger and status.
+exec 9> "$state/apps.lock"
+flock -n 9 || exit 0
 touch "$installed"
+write_status() {
+    local pending
+    pending=$(mktemp "$state/.apps-status.XXXXXX")
+    printf '%s\n' "$*" > "$pending"
+    chmod 0644 "$pending"
+    mv -f -- "$pending" "$status"
+}
+trap 'write_status "interrupted; setup will retry"; exit 1' HUP INT TERM
+if [[ $profile == none ]]; then write_status disabled; exit 0; fi
+[[ -r $list ]] || { write_status "failed: app list is unavailable"; exit 1; }
 
-flatpak remote-add --system --if-not-exists flathub /etc/flatpak/remotes.d/flathub.flatpakrepo 2>/dev/null ||
-    flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+# The repository file is shipped by the image. A missing/damaged file is an error, rather than an
+# opportunity to replace its trusted key with an unreviewed download at first boot.
+if ! flatpak remote-add --system --if-not-exists flathub /etc/flatpak/remotes.d/flathub.flatpakrepo; then
+    write_status "failed: Flathub setup; will retry"
+    exit 1
+fi
 
 todo=()
 while IFS= read -r line || [[ -n $line ]]; do
@@ -30,16 +53,24 @@ while IFS= read -r line || [[ -n $line ]]; do
     [[ $profile == essential && $section == optional ]] && continue
     read -r id archs _ <<< "$line"
     [[ -z $id || $id == \#* ]] && continue
+    [[ $id =~ ^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$ ]] || {
+        write_status "failed: invalid app ID in app list"; exit 1;
+    }
     [[ -n $archs && $archs != \#* && ,$archs, != *,$arch,* ]] && continue
     grep -qxF "$id" "$installed" || todo+=("$id")
 done < "$list"
 
-if ((${#todo[@]} == 0)); then echo done > "$status"; exit 0; fi
+apply_defaults() {
+    if [[ -x /usr/libexec/omnilaunch-os-set-defaults ]]; then
+        /usr/libexec/omnilaunch-os-set-defaults /usr/share/omnilaunch-os/defaults.list
+    fi
+}
+if ((${#todo[@]} == 0)); then apply_defaults; write_status "done"; exit 0; fi
 failed=()
 n=0
 for id in "${todo[@]}"; do
     n=$((n + 1))
-    echo "installing $n of ${#todo[@]}: $id" > "$status"
+    write_status "installing $n of ${#todo[@]}: $id"
     if flatpak install --system --noninteractive --or-update flathub "$id"; then
         echo "$id" >> "$installed"
     else
@@ -47,7 +78,9 @@ for id in "${todo[@]}"; do
     fi
 done
 if ((${#failed[@]})); then
-    echo "will retry: ${failed[*]}" > "$status"
+    apply_defaults
+    write_status "will retry: ${failed[*]}"
     exit 1
 fi
-echo done > "$status"
+apply_defaults
+write_status "done"
