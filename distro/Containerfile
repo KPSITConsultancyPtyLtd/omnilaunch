@@ -27,7 +27,7 @@ COPY distro/build /src/distro/build
 # the final OS. The pinned multiarch base is also used by the Fedora 44 ISO worker.
 # build-rpms.sh runs this target with the FUSE device needed by upstream tests, then supplies
 # its outputs as the go-security named context to the normally confined OS build.
-FROM quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1 AS go-security
+FROM quay.io/fedora/fedora@sha256:297110caddf523473d9b74d44bbbeb8fcd23975054078b8dbbd5eeb72a24403c AS go-security
 RUN --mount=type=bind,from=rpm-source,source=/src,target=/src,ro \
     bash /src/distro/build/rebuild-go-packages.sh /src /out
 

@@ -10,7 +10,7 @@ case $(uname -m) in
     aarch64) architecture=arm64 ;;
     *) echo "Unsupported container-engine test architecture" >&2; exit 1 ;;
 esac
-base=quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+base=quay.io/fedora/fedora@sha256:297110caddf523473d9b74d44bbbeb8fcd23975054078b8dbbd5eeb72a24403c
 base_tag=localhost/omnilaunch-engine-check:base
 derived_tag=localhost/omnilaunch-engine-check:derived
 work=$(mktemp -d /var/tmp/omnilaunch-engines.XXXXXX)

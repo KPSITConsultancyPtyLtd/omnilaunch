@@ -36,6 +36,14 @@ DRACUT_NO_XATTR=1 dracut -v --force --zstd --reproducible --no-hostonly \
 sed -i "s/^livesys_session=.*/livesys_session=kde/" /etc/sysconfig/livesys
 systemctl enable livesys.service livesys-late.service
 
+# bootupd's filesystem guard recognizes squashfs/erofs, but dracut exposes this
+# live image through overlayfs. Keep bootloader updates for installed systems.
+mkdir -p /etc/systemd/system/bootloader-update.service.d
+cat > /etc/systemd/system/bootloader-update.service.d/10-live-media.conf <<'EOF'
+[Unit]
+ConditionKernelCommandLine=!rd.live.image
+EOF
+
 # ---------------------------------------------------------------- installer
 dnf install -y anaconda-live libblockdev-btrfs libblockdev-lvm libblockdev-dm
 mkdir -p /var/lib/rpm-state /etc/anaconda/profile.d

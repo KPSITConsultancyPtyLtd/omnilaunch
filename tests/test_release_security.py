@@ -591,7 +591,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_squashfs_captures_labeled_files_with_preserved_owners(self):
         assemble = (ROOT / "distro/ci/assemble-iso.sh").read_text()
         make = (ROOT / "distro/ci/make-iso.sh").read_text()
-        self.assertLess(assemble.index('setfiles -m -F -r /rootfs'), assemble.index('exec /src/build_iso.sh'))
+        self.assertLess(assemble.index('setfiles -A -m -F -r /rootfs'), assemble.index('exec /src/build_iso.sh'))
         self.assertIn('getfattr --only-values -n security.selinux', assemble)
         self.assertIn('-noappend -xattrs -comp zstd -Xcompression-level 19 -e sysroot ostree', make)
         self.assertIn('podman create localhost/omnilaunch-os-live:latest', make)
