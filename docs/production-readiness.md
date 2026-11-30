@@ -3,6 +3,19 @@
 This guide defines the release evidence for OmniLaunch OS. A passing unit test suite is not hardware
 certification, and a booted live desktop does not prove every third-party application works.
 
+## Supported Python interpreters
+
+OmniLaunch requires Python 3.11 or newer with current security updates. Use the
+[current stable release](https://www.python.org/downloads/) for new installations. Python 3.9
+[reached end of life on 2025-10-31](https://peps.python.org/pep-0596/), and Python 3.10
+[on 2026-10-01](https://peps.python.org/pep-0619/). Python 3.11's upstream security support is
+scheduled through October 2027; review the [official support table](https://devguide.python.org/versions/)
+when updating the minimum version.
+
+Host CI runs unit tests and package/CLI smoke checks on Python 3.11, 3.13 and 3.15 across Linux,
+macOS and Windows. Real-world integration checks run on both 3.13 and 3.15. The Fedora image's
+Python 3.14 separately runs the complete repository unit suite on both native architectures.
+
 ## Automated gates
 
 | Gate | Evidence and scope |

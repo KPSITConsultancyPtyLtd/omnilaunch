@@ -5,8 +5,9 @@ Use **Command Prompt** or **PowerShell**. When something doesn't match "Expect",
 
 ## 1. Get the code
 
-1. Install **Python 3.9 or newer** from https://www.python.org/downloads/ (tick
-   "Add python.exe to PATH") or from the Microsoft Store.
+1. Install the **current stable Python release** from https://www.python.org/downloads/
+   (recommended), or use **Python 3.11 or newer with current security updates**.
+   Make sure `python` is available on `PATH`.
 2. Install **Git for Windows** from https://git-scm.com/download/win.
 3. Then:
 
@@ -17,7 +18,8 @@ cd omnilaunch
 python --version
 ```
 
-Expect: Python 3.9 or newer. (In PowerShell, use `cd $HOME` instead of `cd %USERPROFILE%`.)
+Expect: Python 3.11 or newer with current security updates. (In PowerShell, use `cd $HOME`
+instead of `cd %USERPROFILE%`.)
 
 ## 2. Run the automated tests
 

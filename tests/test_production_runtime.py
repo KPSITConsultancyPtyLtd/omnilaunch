@@ -6,8 +6,10 @@ import json
 import os
 import plistlib
 import shlex
+import shutil
 import struct
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -128,6 +130,122 @@ class LaunchBoundaryTests(TmpCase):
         os.makedirs(os.path.join(bundle, "Contents"))
         os.mkfifo(os.path.join(bundle, "Contents", "Info.plist"))
         self.assertIsNone(detect._macos_bundle_executable(bundle))
+
+
+class MacDiskImageTests(TmpCase):
+    @contextlib.contextmanager
+    def disk_tools(self, payload=None, attach_error=None, detach_fails=False):
+        self.host("macos", "arm64")
+        image = _write(self.d, "Example.dmg", b"koly")
+        mount = os.path.join(self.d, "mount")
+        applications = os.path.join(self.d, "Applications")
+        os.makedirs(applications, exist_ok=True)
+        real_temp = tempfile.mkdtemp
+        real_access = os.access
+        real_expanduser = os.path.expanduser
+        commands = []
+
+        def temporary(*args, **kwargs):
+            if kwargs.get("prefix") == "omnilaunch-dmg-":
+                os.mkdir(mount)
+                return mount
+            return real_temp(*args, **kwargs)
+
+        def run(argv, **kwargs):
+            commands.append(argv)
+            if argv[1] == "attach":
+                if attach_error is not None:
+                    return subprocess.CompletedProcess(argv, 16, b"UNRELATED LICENCE TEXT", attach_error)
+                if payload is not None:
+                    contents = os.path.join(mount, "Example.app", "Contents")
+                    os.makedirs(contents)
+                    _write(contents, "new-file", b"new app")
+                    if payload == "valid":
+                        with open(os.path.join(contents, "Info.plist"), "wb") as stream:
+                            plistlib.dump({"CFBundleName": "Example"}, stream)
+            elif argv[0] == "/usr/bin/ditto":
+                shutil.copytree(argv[1], argv[2])
+            elif argv[1] == "detach":
+                if detach_fails:
+                    return subprocess.CompletedProcess(argv, 16)
+                for item in os.listdir(mount):
+                    path = os.path.join(mount, item)
+                    shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
+            else:
+                raise AssertionError(f"Unexpected disk-image command: {argv}")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        with mock.patch("tempfile.mkdtemp", side_effect=temporary), \
+                mock.patch.object(runners.subprocess, "run", side_effect=run), \
+                mock.patch.object(runners.os, "access", side_effect=lambda path, mode:
+                                  False if path == "/Applications" else real_access(path, mode)), \
+                mock.patch.object(runners.os.path, "expanduser", side_effect=lambda path:
+                                  applications if path == "~/Applications" else real_expanduser(path)), \
+                mock.patch.object(cli.trust, "confirm_open", return_value=True):
+            yield image, mount, applications, commands
+
+    def test_failed_attach_reports_bounded_stderr_and_cleans_mount(self):
+        error = b"discarded prefix " + b"x" * 4096 + b"\n\x1b[31mhdiutil: Resource busy\x00\n"
+        with self.disk_tools(attach_error=error) as (image, mount, _, commands), \
+                contextlib.redirect_stderr(io.StringIO()) as output, \
+                mock.patch.object(cli.os, "execvpe") as opened:
+            self.assertEqual(cli.main(["run", image]), 4)
+        detail = output.getvalue()
+        self.assertIn("hdiutil exit 16", detail)
+        self.assertIn("Resource busy", detail)
+        self.assertNotIn("UNRELATED LICENCE TEXT", detail)
+        self.assertNotIn("discarded prefix", detail)
+        self.assertNotIn("\x1b", detail)
+        self.assertNotIn("\x00", detail)
+        self.assertLess(len(detail), 1500)
+        self.assertFalse(os.path.exists(mount))
+        self.assertEqual(len(commands), 1)  # No speculative retry or detach after failed attach.
+        opened.assert_not_called()
+
+    def test_attach_error_reaches_the_gui_alert(self):
+        with self.disk_tools(attach_error=b"hdiutil: no mountable file systems") as (image, mount, _, _), \
+                mock.patch.object(desktop, "alert") as alert, mock.patch.object(desktop, "notify"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["run", "--gui", image]), 4)
+        self.assertIn("no mountable file systems", alert.call_args.args[1])
+        self.assertFalse(os.path.exists(mount))
+
+    def test_missing_payload_is_explained_and_disk_is_detached(self):
+        with self.disk_tools() as (image, mount, _, commands), contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(cli.main(["run", image]), 4)
+        self.assertIn("does not contain an app or installer", output.getvalue())
+        self.assertEqual([command[1] for command in commands], ["attach", "detach"])
+        self.assertFalse(os.path.exists(mount))
+
+    def test_invalid_app_preserves_existing_install_and_detaches(self):
+        with self.disk_tools(payload="invalid") as (image, mount, applications, commands):
+            existing = os.path.join(applications, "Example.app")
+            os.mkdir(existing)
+            sentinel = _write(existing, "keep", b"previous app")
+            with contextlib.redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(cli.main(["run", image]), 4)
+            self.assertIn("missing Contents/Info.plist", output.getvalue())
+            self.assertEqual(os.listdir(applications), ["Example.app"])
+            with open(sentinel, "rb") as stream:
+                self.assertEqual(stream.read(), b"previous app")
+        self.assertEqual(commands[-1][1], "detach")
+        self.assertFalse(os.path.exists(mount))
+
+    def test_success_installs_app_and_never_deletes_a_busy_mount(self):
+        for detach_fails in (False, True):
+            with self.subTest(detach_fails=detach_fails), \
+                    self.disk_tools(payload="valid", detach_fails=detach_fails) as (image, mount, applications, commands):
+                plan = runners.plan(detect.detect(image))
+                self.assertTrue(plan.pre[0][0]())
+                destination = os.path.join(applications, "Example.app")
+                self.assertEqual(plan.argv, ["/usr/bin/open", destination])
+                self.assertTrue(os.path.isfile(os.path.join(destination, "Contents", "Info.plist")))
+                self.assertEqual([item for item in os.listdir(applications)
+                                  if os.path.isdir(os.path.join(applications, item))], ["Example.app"])
+                self.assertEqual(os.path.exists(mount), detach_fails)
+                if detach_fails:
+                    self.assertTrue(os.path.isfile(os.path.join(mount, "Example.app", "Contents", "new-file")))
+                self.assertEqual(commands[-1][1], "detach")
 
 
 class ShortcutBoundaryTests(TmpCase):

@@ -36,8 +36,9 @@ and the same setup can be layered onto Fedora Asahi Remix on Apple Silicon. See 
 
 ## Get started
 
-Needs Python 3.9+ and git (Mac: `xcode-select --install`; Windows: Python from python.org and
-Git for Windows).
+Needs Python 3.11+ with current security updates and git. For a new installation, use the
+[current stable Python release](https://www.python.org/downloads/). On a Mac, install git with
+`xcode-select --install`; on Windows, install Git for Windows.
 
 ```bash
 git clone https://github.com/KPSITConsultancyPtyLtd/omnilaunch

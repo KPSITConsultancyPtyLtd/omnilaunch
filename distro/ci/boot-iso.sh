@@ -8,6 +8,8 @@ logs=${3:?log directory}
 mkdir -p "$logs"
 logs=$(realpath "$logs")
 log=$logs/boot.log
+# A repeated invocation must not accept a previous guest's success marker.
+: > "$log"
 accel=(-accel "tcg,thread=multi")
 limit=2400
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); limit=900; fi
@@ -49,6 +51,6 @@ while ((SECONDS < end)); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 5
 done
-tail -80 "$log" "$logs/qemu.log" >&2 || true
+tail -n 80 "$log" "$logs/qemu.log" >&2 || true
 echo 'The actual ISO did not pass its live-guest checks before the deadline' >&2
 exit 1

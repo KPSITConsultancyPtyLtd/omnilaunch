@@ -663,13 +663,20 @@ def _mac_package(info: AppInfo) -> LaunchPlan:
         """mount the disk image, copy its app into ~/Applications, then unmount it"""
         import tempfile
         mount = tempfile.mkdtemp(prefix="omnilaunch-dmg-")
-        # Some disk images show a licence; answering Y accepts it, as double-clicking would ask you to.
-        r = subprocess.run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
-                            "-mountpoint", mount, info.path], input=b"Y\n", capture_output=True)
-        if r.returncode != 0:
-            os.rmdir(mount)
-            return False
+        attached = False
         try:
+            # Some disk images show a licence; answering Y accepts it, as double-clicking would ask you to.
+            r = subprocess.run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen",
+                                "-mountpoint", mount, info.path], input=b"Y\n", capture_output=True)
+            if r.returncode != 0:
+                # stdout can contain licence text; report only a bounded native error,
+                # with terminal controls and line breaks removed.
+                detail = (r.stderr or b"")[-1024:].decode("utf-8", "replace")
+                detail = " ".join("".join(c if c.isprintable() else " " for c in detail).split())
+                message = f"Could not mount {name!r} (hdiutil exit {r.returncode})"
+                raise UnsupportedApp(message + (": " + detail if detail else "."),
+                                     "Open the disk image in Finder to see macOS's explanation.")
+            attached = True
             items = sorted(os.listdir(mount))
             apps = [i for i in items if i.endswith(".app") and os.path.isdir(os.path.join(mount, i))
                     and not os.path.islink(os.path.join(mount, i))]
@@ -687,7 +694,8 @@ def _mac_package(info: AppInfo) -> LaunchPlan:
                     staged = os.path.join(temporary, apps[0])
                     subprocess.run(["/usr/bin/ditto", os.path.join(mount, apps[0]), staged], check=True)
                     if not os.path.isfile(os.path.join(staged, "Contents", "Info.plist")):
-                        return False
+                        raise UnsupportedApp(f"Cannot install {apps[0]!r} from {name!r}: "
+                                             "the copied app is missing Contents/Info.plist.")
                     replace_tree(staged, dest)
                 lp.argv = ["/usr/bin/open", dest]
                 lp.notes.append(f"Installed {apps[0]} into {dest_dir}.")
@@ -696,10 +704,16 @@ def _mac_package(info: AppInfo) -> LaunchPlan:
                 with tempfile.TemporaryDirectory(prefix="omnilaunch-pkg-") as temporary:
                     copy = os.path.join(temporary, pkgs[0])
                     subprocess.run(["/usr/bin/ditto", os.path.join(mount, pkgs[0]), copy], check=True)
-                    return subprocess.run(["/usr/bin/open", "-W", copy], check=False).returncode == 0
-            return False
+                    result = subprocess.run(["/usr/bin/open", "-W", copy], check=False)
+                    if result.returncode != 0:
+                        raise UnsupportedApp(f"macOS Installer could not open {pkgs[0]!r} "
+                                             f"from {name!r} (exit {result.returncode}).")
+                    return True
+            raise UnsupportedApp(f"{name!r} does not contain an app or installer at its top level.",
+                                 "Open the disk image in Finder to inspect its contents.")
         finally:
-            subprocess.run(["/usr/bin/hdiutil", "detach", mount, "-quiet"], check=False)
+            if attached:
+                subprocess.run(["/usr/bin/hdiutil", "detach", mount, "-quiet"], check=False)
             try:
                 os.rmdir(mount)  # never recursively delete a mount if detaching failed
             except OSError:

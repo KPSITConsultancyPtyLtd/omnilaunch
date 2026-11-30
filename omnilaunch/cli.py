@@ -252,6 +252,10 @@ def _run(ns: argparse.Namespace) -> int:
                 ok = bool(step())
             else:
                 ok = (subprocess.run(step) if required else runners.run_collect(step)).returncode == 0
+        except UnsupportedApp as error:
+            if required:
+                return _fail(str(error), error.hint, gui, 4)
+            ok = False
         except (OSError, ValueError, subprocess.SubprocessError):
             ok = False
         if required and not ok:
