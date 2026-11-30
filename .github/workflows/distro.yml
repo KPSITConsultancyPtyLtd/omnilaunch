@@ -97,6 +97,9 @@ jobs:
         run: bash distro/ci/rechunk-image.sh localhost/omnilaunch-os:latest "$WORK" "$RUNNER_TEMP/rechunk"
       - name: Check the review image
         run: sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" localhost/omnilaunch-os:latest bash /check.sh
+      - name: Run the full unit suite with the image's Python
+        timeout-minutes: 10
+        run: bash distro/ci/test-image-python.sh localhost/omnilaunch-os:latest "$RUNNER_TEMP/security/image-unit-tests.log"
       - name: Run real Windows, Linux and Android app scenarios
         id: compatibility
         timeout-minutes: 40
@@ -277,6 +280,10 @@ jobs:
         run: bash distro/ci/rechunk-image.sh localhost/omnilaunch-os:latest "$WORK" "$RUNNER_TEMP/rechunk"
       - name: Check the OS image
         run: sudo podman run --rm -v "$PWD/distro/build/check.sh:/check.sh:ro" localhost/omnilaunch-os:latest bash /check.sh
+
+      - name: Run the full unit suite with the image's Python
+        timeout-minutes: 10
+        run: bash distro/ci/test-image-python.sh localhost/omnilaunch-os:latest "$RUNNER_TEMP/security/image-unit-tests.log"
 
       - name: Run real Windows, Linux and Android app scenarios
         timeout-minutes: 40

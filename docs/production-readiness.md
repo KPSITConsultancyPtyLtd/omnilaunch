@@ -10,6 +10,7 @@ certification, and a booted live desktop does not prove every third-party applic
 | Cross-platform tests | Python regressions on Linux, macOS and Windows; package installation and CLI smoke tests |
 | Runtime security | Checksums, HTTPS redirects, archive path/link/device/size limits, content approvals, atomic state, environment and shortcut boundaries |
 | Image validation | Required packages, kernel/module consistency, release verification helpers and launcher behavior |
+| Production Python | Complete repository unit discovery using the final Fedora image's interpreter on x86_64 and aarch64; failures block release |
 | Compatibility | Real Linux and Windows commands, installer/shortcut scenarios, Android APK routing and first-use readiness |
 | Container engines | Skopeo pulls a pinned base; Podman runs it; Buildah commits a fixture and configuration that Podman runs and Skopeo verifies in a private store |
 | Vulnerabilities | Fedora vendor security-advisory gate plus CycloneDX/Trivy reports; fixable high/critical findings in supported components fail the build |
@@ -24,6 +25,12 @@ checks to collect independent diagnostics.
 That continuation does not authorize installation or publication. Main-branch jobs also sign candidates, check release
 installer configuration, sign ISO checksums and promote verified images. Logs, SBOMs, security reports and
 boot diagnostics are Actions artifacts. A cancelled, failed, skipped or expired run is not a passed gate.
+
+The production-interpreter suite runs without network access or secrets in a disposable nonroot
+container, with read-only source/root filesystems and private temporary storage. Its log records the
+image ID, Python version and individual results, including explicit skips for unavailable compiler
+fixtures, and is retained with the security reports. Compiler fixtures run in host test jobs; the
+native package stage independently builds and tests the packaged programs.
 
 Installation and update verification fail closed on an invalid identity, annotation, digest, platform,
 network response or verifier execution. Failed candidates may exist in the registry, but candidate

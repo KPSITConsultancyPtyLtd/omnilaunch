@@ -156,10 +156,43 @@ class GoRpmBuildTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0)
 
             with patch.object(build, "run", side_effect=attempt), patch.object(build, "build_dependencies") as deps:
-                build.rpm_build(spec, root, root)
+                build.rpm_build(spec, root, root, retain_sources=True)
             self.assertEqual(len(attempts), 2)
-            self.assertTrue(all("-ba" in command and "--nocheck" not in command for command in attempts))
+            self.assertTrue(all("-ba" in command and "--noclean" in command and "--nocheck" not in command
+                                for command in attempts))
             deps.assert_called_once_with(root / "SRPMS/package.buildreqs.nosrc.rpm", root, source_rpm=True)
+
+    def test_retained_engine_sources_remain_available_after_successful_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "SRPMS").mkdir()
+            source = root / "BUILD/engine/go.mod"
+            source.parent.mkdir(parents=True)
+            source.write_text("module example.org/engine\n")
+            check_marker = root / "upstream-check-passed"
+
+            def package(argv, **kwargs):
+                self.assertIn("-ba", argv)
+                self.assertNotIn("--nocheck", argv)
+                self.assertTrue(kwargs["user"])
+                check_marker.touch()
+                # Model RPM 6's observed implicit rmbuild after successful checks.
+                if "--noclean" not in argv:
+                    shutil.rmtree(root / "BUILD")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch.object(build, "run", side_effect=package):
+                build.rpm_build(root / "engine.spec", root, root, retain_sources=True)
+            self.assertTrue(check_marker.exists())
+            self.assertEqual(source.read_text(), "module example.org/engine\n")
+
+    def test_packages_without_dependency_evidence_keep_rpm_cleanup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "SRPMS").mkdir()
+            with patch.object(build, "run", return_value=subprocess.CompletedProcess([], 0)) as execute:
+                build.rpm_build(root / "other.spec", root, root)
+            self.assertNotIn("--noclean", execute.call_args.args[0])
 
     def test_upstream_check_failure_is_not_retried_or_suppressed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -167,7 +200,7 @@ class GoRpmBuildTests(unittest.TestCase):
             (root / "SRPMS").mkdir()
             with patch.object(build, "run", return_value=subprocess.CompletedProcess([], 1)) as run, \
                     patch.object(build, "build_dependencies") as deps, self.assertRaisesRegex(RuntimeError, "build/check failed"):
-                build.rpm_build(root / "package.spec", root, root)
+                build.rpm_build(root / "package.spec", root, root, retain_sources=True)
             self.assertEqual(run.call_count, 1)
             deps.assert_not_called()
 

@@ -29,7 +29,10 @@ class ToolboxCompletionTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.project = self.directory / "BUILD/toolbox/src"
-        shutil.copytree(ROOT / "tests/fixtures/toolbox-build", self.project)
+        self.project.mkdir(parents=True)
+        # Source checkouts may be read-only; only this private replay is amended.
+        for name in ("meson.build", "meson_generate_completions.py"):
+            shutil.copyfile(ROOT / "tests/fixtures/toolbox-build" / name, self.project / name)
         self.project.joinpath("go.mod").write_bytes(b"module github.com/containers/toolbox\n")
         self.sources = self.directory / "SOURCES"
         self.sources.mkdir()

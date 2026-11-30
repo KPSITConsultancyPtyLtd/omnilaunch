@@ -350,6 +350,89 @@ class VendorAdvisoryGateTests(unittest.TestCase):
         self.assertIn("lookup failed", result.stderr)
 
 
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires a POSIX shell")
+class ImageInterpreterGateTests(unittest.TestCase):
+    def run_gate(self, status=0, image_id="a" * 64, uid="1001", gid="1001"):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        log = directory / "commands.jsonl"
+        log.touch()
+        report = directory / "reports/image-unit-tests.log"
+        identity = directory / "id"
+        identity.write_text("#!/bin/sh\ncase \"$1\" in\n-u) printf '%s\\n' \"$TEST_UID\" ;;\n-g) printf '%s\\n' \"$TEST_GID\" ;;\n*) exit 1 ;;\nesac\n")
+        identity.chmod(0o755)
+        sudo = directory / "sudo"
+        sudo.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+with pathlib.Path(os.environ['COMMAND_LOG']).open('a') as stream:
+    stream.write(json.dumps(args) + '\\n')
+if args[:4] == ['podman', 'image', 'inspect', '--format']:
+    print(os.environ['IMAGE_ID'])
+elif args[:2] == ['podman', 'run']:
+    print('actual interpreter test output')
+    raise SystemExit(int(os.environ['IMAGE_TEST_STATUS']))
+else:
+    raise SystemExit('Unexpected test command: ' + repr(args))
+""")
+        sudo.chmod(0o755)
+        result = subprocess.run(["bash", str(ROOT / "distro/ci/test-image-python.sh"),
+                                 "localhost/omnilaunch-os:latest", str(report)],
+            env=dict(os.environ, PATH=str(directory) + os.pathsep + os.environ.get("PATH", ""),
+                     COMMAND_LOG=str(log), IMAGE_ID=image_id, IMAGE_TEST_STATUS=str(status),
+                     TEST_UID=uid, TEST_GID=gid),
+            capture_output=True, text=True)
+        commands = [json.loads(line) for line in log.read_text().splitlines()]
+        return result, commands, report
+
+    def test_final_image_and_complete_suite_run_without_host_write_access_or_privilege(self):
+        result, commands, report = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands[0], ["podman", "image", "inspect", "--format", "{{.Id}}",
+                                       "localhost/omnilaunch-os:latest"])
+        self.assertEqual(len(commands), 2)
+        run = commands[1]
+        for option in ("--rm", "--pull=never", "--read-only", "--ulimit=nofile=65536:65536"):
+            self.assertIn(option, run)
+        for option, value in (("--network", "none"), ("--user", "1001:1001"),
+                              ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
+                              ("--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777"),
+                              ("--workdir", "/src"), ("--entrypoint", "/usr/bin/bash")):
+            self.assertEqual(run[run.index(option) + 1], value)
+        environments = [run[i + 1] for i, arg in enumerate(run) if arg == "--env"]
+        self.assertEqual(environments, ["HOME=/tmp/omnilaunch-tests", "TMPDIR=/tmp", "PYTHONDONTWRITEBYTECODE=1"])
+        self.assertEqual(run.count("-v"), 1)
+        self.assertEqual(run[run.index("-v") + 1], str(ROOT) + ":/src:ro")
+        self.assertEqual(run[run.index("-v") + 2], "a" * 64)
+        self.assertNotIn("--privileged", run)
+        self.assertNotIn("--secret", run)
+        self.assertIn("/usr/bin/python3 --version", run[-1])
+        self.assertIn("exec /usr/bin/python3 -B -m unittest discover -s tests -v", run[-1])
+        self.assertIn("actual interpreter test output", report.read_text())
+
+    def test_runner_identity_is_preserved_and_root_is_rejected(self):
+        result, commands, _ = self.run_gate(uid="1234", gid="4321")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = commands[1]
+        self.assertEqual(run[run.index("--user") + 1], "1234:4321")
+        result, commands, _ = self.run_gate(uid="0", gid="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands, [])
+        self.assertIn("unprivileged checkout owner", result.stderr)
+
+    def test_container_failure_remains_failed_and_keeps_diagnostics(self):
+        result, _, report = self.run_gate(status=23, image_id="sha256:" + "b" * 64)
+        self.assertEqual(result.returncode, 23)
+        self.assertIn("actual interpreter test output", report.read_text())
+
+    def test_invalid_image_resolution_never_starts_tests(self):
+        result, commands, _ = self.run_gate(image_id="localhost/mutable:latest")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(commands), 1)
+        self.assertIn("immutable local image ID", result.stderr)
+
+
 class ReleaseContractTests(unittest.TestCase):
     def test_official_identity_is_exact_main_workflow_not_a_pattern(self):
         config = verify.load_config(ROOT / "distro/signing/trust.json")
@@ -404,6 +487,25 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(release.index("python3 -m unittest discover -s tests -q"),
                         release.index("Publish an immutable candidate"))
         self.assertIn("    needs: build", publish)
+
+    def test_final_interpreter_tests_block_both_jobs_before_compatibility_and_signing(self):
+        workflow = (ROOT / ".github/workflows/distro.yml").read_text()
+        jobs = (workflow.split("  validate:\n", 1)[1].split("\n  build:\n", 1)[0],
+                workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0])
+        for job in jobs:
+            self.assertIn("arch: x86_64", job)
+            self.assertIn("arch: aarch64", job)
+            self.assertLess(job.index("bash /check.sh"), job.index("bash distro/ci/test-image-python.sh"))
+            self.assertLess(job.index("bash distro/ci/test-image-python.sh"),
+                            job.index("bash /src/distro/build/compat-test.sh"))
+            step = job.split("- name: Run the full unit suite with the image's Python", 1)[1].split("- name:", 1)[0]
+            self.assertIn("timeout-minutes: 10", step)
+            self.assertIn('localhost/omnilaunch-os:latest "$RUNNER_TEMP/security/image-unit-tests.log"', step)
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotIn("if:", step)
+            self.assertNotIn("secrets.", step)
+        self.assertLess(jobs[1].index("bash distro/ci/test-image-python.sh"),
+                        jobs[1].index("Publish an immutable candidate"))
 
     def test_all_release_signing_uses_the_tested_rebuilt_verifier(self):
         workflow = (ROOT / ".github/workflows/distro.yml").read_text()

@@ -17,6 +17,7 @@ import urllib.parse
 
 
 GO_PACKAGES = {"gocryptfs", "ipp-usb", "toolbox", "skopeo", "buildah", "podman"}
+ENGINE_PACKAGES = {"skopeo", "buildah", "podman"}
 PYTHON_BUILDS = {
     "python-anyio": {"primary": "python3-anyio", "version": "4.14.2", "release": "0.fc44.omnilaunch.1"},
     "python-pillow": {"primary": "python3-pillow", "version": "13.0.0", "release": "0.fc44.omnilaunch.1"},
@@ -211,12 +212,16 @@ def build_dependencies(spec, topdir, *, source_rpm=False):
     run(args)
 
 
-def rpm_build(spec, topdir, logs):
+def rpm_build(spec, topdir, logs, *, retain_sources=False):
     # RPM documents exit 11 for newly generated BuildRequires. All other failures stop the build.
+    # RPM 6 otherwise removes the prepared tree immediately after packaging.
+    # Keep the exact native engine sources until dependency evidence is recorded;
+    # the caller removes this package's temporary topdir after exporting evidence.
+    cleanup_options = ["--noclean"] if retain_sources else []
     for attempt in range(1, 6):
         for previous in (topdir / "SRPMS").glob("*.buildreqs.nosrc.rpm"):
             previous.unlink()
-        result = run(["rpmbuild", "-ba", "--define", f"_topdir {topdir}", spec], user=True,
+        result = run(["rpmbuild", "-ba", *cleanup_options, "--define", f"_topdir {topdir}", spec], user=True,
                      check=False, log=logs / f"build-{attempt}.log")
         if result.returncode == 0:
             return
@@ -288,7 +293,7 @@ def build(source_dir, output):
                 helper = "prepare-python-rpm.py"
             run(["python3", source_dir / helper, *arguments], user=True, log=logs / "remediation.log")
             build_dependencies(spec, topdir)
-            rpm_build(spec, topdir, logs)
+            rpm_build(spec, topdir, logs, retain_sources=name in ENGINE_PACKAGES)
             expected = expected_build(package)
             outputs = []
             for binary in sorted((topdir / "RPMS").rglob("*.rpm")):
@@ -304,7 +309,7 @@ def build(source_dir, output):
             if not any(item["name"] == expected["primary"] for item in outputs):
                 raise ValueError(f"The rebuild did not produce its primary package: {expected['primary']}")
             dependency_evidence = None
-            if name in ("podman", "buildah", "skopeo"):
+            if name in ENGINE_PACKAGES:
                 primary = [item for item in outputs if item["name"] == name]
                 if len(primary) != 1:
                     raise ValueError("The native container tool RPM must be unambiguous")
