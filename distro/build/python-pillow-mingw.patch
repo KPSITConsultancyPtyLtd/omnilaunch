@@ -16,9 +16,9 @@
 -ParallelCompile("MAX_CONCURRENCY", parallel_default).install()
 +
 +PLATFORM_MINGW = "mingw32" in os.getenv("CC", "")
++parallel_default = int(configuration.get("parallel", ["0"])[-1])
 +if not PLATFORM_MINGW:
 +    from pybind11.setup_helpers import ParallelCompile
-+    parallel_default = int(configuration.get("parallel", ["0"])[-1])
 +    ParallelCompile("MAX_CONCURRENCY", parallel_default).install()
  
  

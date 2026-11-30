@@ -143,12 +143,12 @@
         {
           "original": "pillow_mingw.patch",
           "file": "python-pillow-mingw.patch",
-          "sha256": "250a49d889e8e6f85ecce4c5e344fbdc089d08f17204d822263e9e74f1add97a",
-          "reason": "Preserve Fedora cross-compilation changes; rebase import context and upstream parallel_default name only.",
+          "sha256": "cf2175a4e7b46bd4e99ffd98f798678003afd37c7978663a918b2d848481cf95",
+          "reason": "Preserve Fedora cross-compilation changes; rebase import context and keep the upstream parallel_default option available for native and MinGW builds.",
           "files": {
             "setup.py": {
               "before": "79e31d829959941b06b0b22ead40431f337a666408c32b09b2df35c431ad93f4",
-              "after": "04b12e61c69a4246249500ce0950c75a0f6635fa7b1fba50d8601125d565e00f"
+              "after": "a0c8b65675d03c46bb1b9e152965f29ceec97bf230fbcc0ecdf48f84c923f362"
             },
             "src/libImaging/ImPlatform.h": {
               "before": "441db8f7397de39c812f69d8cfdb0724722259997891084281c7f9ef2440d0d0",
@@ -231,7 +231,7 @@
       ],
       "compatibility": "Python>=3.11 supports Fedora44 Python3.14; OmniLaunch does not use removed APIs. Native codec feature checks and upstream suite remain required. License text retained; SPDX corrected to upstream MIT-CMU.",
       "prepared_files": {
-        "setup.py": "04b12e61c69a4246249500ce0950c75a0f6635fa7b1fba50d8601125d565e00f",
+        "setup.py": "a0c8b65675d03c46bb1b9e152965f29ceec97bf230fbcc0ecdf48f84c923f362",
         "src/libImaging/ImPlatform.h": "9d471f3ce1443ce04648ae435f47b9195680df7c1102f22990b3024cdcc6cc50",
         "src/PIL/ImageFile.py": "55a48a69263e4b4d52fc3b419103c92836cf259a4f6383f93d65e1f22aab0c04",
         "src/PIL/MspImagePlugin.py": "8e28773c59bae649f034c22b68d64ae4cdc9c26605947e34114e254dd458f8e6",

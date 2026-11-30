@@ -1,16 +1,20 @@
 """Regressions for authenticated source updates and effective Python security checks."""
 
 from abc import ABC, abstractmethod
+import ast
 import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
+import subprocess
+import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -208,6 +212,67 @@ class PythonPreparationTests(unittest.TestCase):
         self.assertIn("License:        MIT-CMU", updated)
         self.assertEqual(updated.count('%pytest -v -k "not test_qt_image_qapplication"'), 2)
         self.assertIn("%global __pytest", updated)
+
+    @unittest.skipUnless(shutil.which("patch"), "Applying the reviewed Fedora patch requires patch")
+    def test_real_pillow_build_options_initialize_for_native_and_mingw(self):
+        manifest = json.loads((REPO / "distro/build/python-remediation.json").read_text())
+        review = manifest["packages"]["python-pillow"]["rebased_patches"][0]
+        source = REPO / "tests/fixtures/pillow-build/setup.py"
+        self.assertEqual(prepare.digest(source), review["files"]["setup.py"]["before"])
+        patched = self.root / "setup.py"
+        patched.write_bytes(source.read_bytes())
+        patch = REPO / "distro/build" / review["file"]
+        self.assertEqual(prepare.digest(patch), review["sha256"])
+        # Exercise every setup.py hunk; the full source replay also checks the C header.
+        setup_patch = self.root / "setup.patch"
+        setup_patch.write_bytes(patch.read_bytes().split(b"--- a/src/libImaging/ImPlatform.h\n")[0])
+        subprocess.run([shutil.which("patch"), "--batch", "--forward", "--fuzz=0", "-p1",
+                        "-i", str(setup_patch)], cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(prepare.digest(patched), review["files"]["setup.py"]["after"])
+
+        tree = ast.parse(patched.read_text())
+        first_function = next(index for index, node in enumerate(tree.body)
+                              if isinstance(node, ast.FunctionDef) and node.name == "get_version")
+        # Run upstream configuration and the real build_ext class without invoking
+        # packaging or compiling an extension during the portable unit suite.
+        prefix = [node for node in tree.body[:first_function]
+                  if not (isinstance(node, ast.ImportFrom) and node.module
+                          and node.module.startswith("setuptools"))]
+        build_class = next(node for node in tree.body
+                           if isinstance(node, ast.ClassDef) and node.name == "pil_build_ext")
+        code = compile(ast.Module(body=prefix + [build_class], type_ignores=[]), str(patched), "exec")
+
+        class BuildExtBase:
+            user_options = []
+
+            def initialize_options(self):
+                self.parallel = None
+                self.debug = False
+
+        for compiler in ("gcc", "i686-w64-mingw32-gcc", "x86_64-w64-mingw32-gcc"):
+            for parallel in (None, "4"):
+                with self.subTest(compiler=compiler, parallel=parallel):
+                    helpers = ModuleType("pybind11.setup_helpers")
+                    helpers.ParallelCompile = mock.Mock()
+                    arguments = ["setup.py"]
+                    if parallel:
+                        arguments.append("--pillow-configuration=parallel=" + parallel)
+                    namespace = {"build_ext": BuildExtBase}
+                    with mock.patch.dict(os.environ, {"CC": compiler}), \
+                            mock.patch.object(sys, "argv", arguments), \
+                            mock.patch.dict(sys.modules, {"pybind11": ModuleType("pybind11"),
+                                                          "pybind11.setup_helpers": helpers}):
+                        exec(code, namespace)
+                        command = namespace["pil_build_ext"]()
+                        command.initialize_options()
+                    self.assertEqual(command.parallel, int(parallel) if parallel else None)
+                    self.assertEqual(namespace["PLATFORM_MINGW"], "mingw32" in compiler)
+                    if "mingw32" in compiler:
+                        helpers.ParallelCompile.assert_not_called()
+                    else:
+                        helpers.ParallelCompile.assert_called_once_with(
+                            "MAX_CONCURRENCY", int(parallel or "0"))
+                        helpers.ParallelCompile.return_value.install.assert_called_once_with()
 
 
 class PythonSecurityChecks(unittest.TestCase):
