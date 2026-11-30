@@ -1,0 +1,52 @@
+--- a/meson.build
++++ b/meson.build
+@@ -92,7 +92,7 @@
+     capture: true,
+     command: [
+       meson_generate_completions_program,
+-      meson.current_source_dir(),
++      toolbox_go,
+       'bash',
+     ],
+     depends: [toolbox_go],
+@@ -108,7 +108,7 @@
+     capture: true,
+     command: [
+       meson_generate_completions_program,
+-      meson.current_source_dir(),
++      toolbox_go,
+       'fish',
+     ],
+     depends: [toolbox_go],
+@@ -123,7 +123,7 @@
+   capture: true,
+   command: [
+     meson_generate_completions_program,
+-    meson.current_source_dir(),
++    toolbox_go,
+     'zsh',
+   ],
+   depends: [toolbox_go],
+--- a/meson_generate_completions.py
++++ b/meson_generate_completions.py
+@@ -22,13 +22,16 @@
+ 
+ if len(sys.argv) != 3:
+     print('{}: wrong arguments'.format(sys.argv[0]), file=sys.stderr)
+-    print('Usage: {} [SOURCE DIR] [COMPLETION TYPE]'.format(sys.argv[0]), file=sys.stderr)
++    print('Usage: {} [TOOLBOX EXECUTABLE] [COMPLETION TYPE]'.format(sys.argv[0]), file=sys.stderr)
+     sys.exit(1)
+ 
+-source_dir = sys.argv[1]
++toolbox_path = os.path.abspath(sys.argv[1])
+ completion_type = sys.argv[2]
+ 
+-os.chdir(source_dir)
+-output = subprocess.run(['go', 'run', '.', 'completion', completion_type], check=True)
++# The build may run inside a container. Use its exact just-built executable
++# for completion generation without changing Toolbx runtime container checks.
++environment = os.environ.copy()
++environment['TOOLBOX_PATH'] = toolbox_path
++subprocess.run([toolbox_path, 'completion', completion_type], check=True, env=environment)
+ 
+ sys.exit(0)

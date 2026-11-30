@@ -328,7 +328,7 @@ else:
         directory, destination, options = mount.split(":")
         self.assertEqual(destination, "/tmp")
         self.assertEqual(options, "rw,rprivate,Z")
-        self.assertEqual(Path(directory).parent, work / "tmp")
+        self.assertEqual(Path(directory).parent, (work / "tmp").resolve())
         self.assertFalse(Path(directory).exists(), "private test files must be removed after export")
         self.assertEqual(command[command.index("--target") + 1], "go-security")
         self.assertNotIn("--privileged", command)

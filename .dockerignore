@@ -34,6 +34,7 @@
 !distro/build/go-image-openpgp.patch
 !distro/build/go-podman-runtime-spec.patch
 !distro/build/go-storage-securejoin.patch
+!distro/build/go-toolbox-completions.patch
 !distro/build/go-remediation.json
 !distro/build/go-srpm-sources.json
 !distro/build/install-cosign.sh
