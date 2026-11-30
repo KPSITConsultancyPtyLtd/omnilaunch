@@ -26,6 +26,33 @@ def build_info(**settings):
 
 
 class GoDependencyEvidenceTests(unittest.TestCase):
+    def test_omitted_empty_cgo_values_clear_ambient_build_flags(self):
+        info = build_info()
+        info["Settings"] += [{"Key": name} for name in evidence.CGO_ENV]
+        with mock.patch.dict(os.environ, {name: "ambient-build-flag" for name in evidence.CGO_ENV}):
+            env, _ = evidence.settings_for_graph(info, MODULE)
+        self.assertEqual({name: env[name] for name in evidence.CGO_ENV},
+                         {name: "" for name in evidence.CGO_ENV})
+
+    def test_malformed_or_duplicate_settings_cannot_masquerade_as_empty_values(self):
+        for setting in ({"Key": "CGO_CFLAGS", "Value": None},
+                        {"Key": "CGO_CFLAGS", "Value": 0},
+                        {"Key": "CGO_CFLAGS", "Value": []},
+                        {"Key": "CGO_CFLAGS", "Value": "bad\0flag"},
+                        {"Key": "GOOS", "Value": "linux"},
+                        {"Key": 123}, {"Key": ""}, {"Value": ""}, None):
+            with self.subTest(setting=setting):
+                info = build_info()
+                info["Settings"].append(setting)
+                with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                    evidence.settings_for_graph(info, MODULE)
+        for name in ("GOOS", "GOARCH", "CGO_ENABLED"):
+            with self.subTest(required=name):
+                info = build_info()
+                next(item for item in info["Settings"] if item["Key"] == name).pop("Value")
+                with self.assertRaisesRegex(ValueError, "actual " + name):
+                    evidence.settings_for_graph(info, MODULE)
+
     def test_actual_platform_cgo_and_tags_override_ambient_defaults(self):
         info = build_info(GOARM64="v8.0", CGO_CFLAGS="-O2 -g")
         with mock.patch.dict(os.environ, {"GOAMD64": "v4", "GOEXPERIMENT": "invalid",
@@ -95,6 +122,38 @@ class GoDependencyEvidenceTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "exact Go compiler"):
                 evidence.record(binary, root, MODULE, root / "evidence")
             self.assertEqual(run.call_count, 2)
+
+    def test_real_cgo_binary_preserves_empty_flags_in_its_recorded_graph(self):
+        go, compiler = shutil.which("go"), shutil.which("cc")
+        if not go or not compiler or os.name == "nt":
+            self.skipTest("The native CGO fixture requires Go and a Unix C compiler")
+        probe = subprocess.run([go, "version"], capture_output=True, text=True, timeout=30)
+        match = re.search(r"go(\d+)\.(\d+)\.(\d+)", probe.stdout)
+        if not match or tuple(map(int, match.groups())) < (1, 26, 0):
+            self.skipTest("The actual build-info JSON fixture requires Go 1.26 or later")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "go.mod").write_text("module " + MODULE + "\n\ngo 1.26.0\n")
+            (root / "vendor").mkdir()
+            (root / "main.go").write_text(
+                'package main\n/* static int answer(void) { return 7; } */\nimport "C"\n'
+                'func main() { if C.answer() != 7 { panic("unexpected C result") } }\n')
+            binary = root / "tool"
+            env = dict(os.environ, GOTOOLCHAIN="local", GOENV="off", GOWORK="off",
+                       CGO_ENABLED="1", GOFLAGS="-mod=vendor", CC=compiler)
+            env.update({name: "" for name in evidence.CGO_ENV})
+            subprocess.run([go, "build", "-o", str(binary), "."], cwd=root, env=env,
+                           check=True, capture_output=True, timeout=180)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=30)
+            before = evidence.source_inputs(root)
+            result = evidence.record(binary, root, MODULE, root / "evidence", go)
+            actual = json.loads((root / "evidence/go-build-info.json").read_text())
+            for name in evidence.CGO_ENV:
+                setting = next(item for item in actual["Settings"] if item["Key"] == name)
+                self.assertNotIn("Value", setting)
+            self.assertTrue(result["module_and_vendor_unchanged"])
+            self.assertEqual(evidence.source_inputs(root), before)
+            self.assertIn("runtime/cgo", (root / "evidence/go-dependencies.txt").read_text().splitlines())
 
     def test_real_binary_selects_its_recorded_tagged_dependency(self):
         go = shutil.which("go")

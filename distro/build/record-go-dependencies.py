@@ -40,12 +40,17 @@ def settings_for_graph(info: dict, module: str) -> tuple[dict, list[str]]:
         raise ValueError("The executable does not identify the expected prepared main module")
     settings = {}
     for item in info.get("Settings", []):
-        key, value = item.get("Key"), item.get("Value")
-        if not isinstance(key, str) or not isinstance(value, str) or key in settings or "\0" in value:
+        if not isinstance(item, dict):
+            raise ValueError("Ambiguous Go executable build settings")
+        # runtime/debug.BuildSetting.Value uses json:",omitempty". A missing
+        # Value encodes an actual empty string, notably for native CGO flags.
+        # Preserve it to override ambient flags; explicit nonstrings stay invalid.
+        key, value = item.get("Key"), item.get("Value", "")
+        if not isinstance(key, str) or not key or not isinstance(value, str) or key in settings or "\0" in value:
             raise ValueError("Ambiguous Go executable build settings")
         settings[key] = value
     for name in ("GOOS", "GOARCH", "CGO_ENABLED"):
-        if name not in settings:
+        if not settings.get(name):
             raise ValueError(f"The executable is missing its actual {name} setting")
     if settings["CGO_ENABLED"] not in ("0", "1"):
         raise ValueError("Invalid executable CGO setting")
