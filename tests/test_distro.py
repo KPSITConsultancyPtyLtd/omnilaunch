@@ -52,6 +52,7 @@ class ScriptTests(unittest.TestCase):
         for name, froms_expected in (
                 ("Containerfile", ["FROM quay.io/fedora-ostree-desktops/kinoite:${FEDORA} AS base",
                                    "FROM base AS source",
+                                   "FROM scratch AS rpm-source",
                                    "FROM quay.io/fedora/fedora@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1 AS go-security",
                                    "FROM source AS nvidia", "FROM source AS box64", "FROM source"]),
                 ("Containerfile.live", ["FROM localhost/omnilaunch-os:latest"])):
