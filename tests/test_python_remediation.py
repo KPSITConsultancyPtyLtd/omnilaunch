@@ -213,7 +213,7 @@ class PythonPreparationTests(unittest.TestCase):
         self.assertEqual(updated.count('%pytest -v -k "not test_qt_image_qapplication"'), 2)
         self.assertIn("%global __pytest", updated)
 
-    @unittest.skipUnless(shutil.which("patch"), "Applying the reviewed Fedora patch requires patch")
+    @unittest.skipUnless(shutil.which("git"), "Replaying the reviewed Fedora patch requires Git")
     def test_real_pillow_build_options_initialize_for_native_and_mingw(self):
         manifest = json.loads((REPO / "distro/build/python-remediation.json").read_text())
         review = manifest["packages"]["python-pillow"]["rebased_patches"][0]
@@ -224,10 +224,17 @@ class PythonPreparationTests(unittest.TestCase):
         patch = REPO / "distro/build" / review["file"]
         self.assertEqual(prepare.digest(patch), review["sha256"])
         # Exercise every setup.py hunk; the full source replay also checks the C header.
-        setup_patch = self.root / "setup.patch"
-        setup_patch.write_bytes(patch.read_bytes().split(b"--- a/src/libImaging/ImPlatform.h\n")[0])
-        subprocess.run([shutil.which("patch"), "--batch", "--forward", "--fuzz=0", "-p1",
-                        "-i", str(setup_patch)], cwd=self.root, check=True, capture_output=True)
+        setup_patch = patch.read_bytes().split(b"--- a/src/libImaging/ImPlatform.h\n")[0]
+        # Keep reviewed LF bytes regardless of the host's Git newline settings;
+        # binary stdin also avoids native/Cygwin Windows path translation.
+        applied = subprocess.run([shutil.which("git"), "-c", "core.autocrlf=false",
+                                  "-c", "core.eol=lf", "apply", "--no-index",
+                                  "--whitespace=nowarn", "-"], input=setup_patch,
+                                 cwd=self.root, check=False, capture_output=True)
+        self.assertEqual(applied.returncode, 0,
+                         "Git could not apply the reviewed Pillow patch:\n"
+                         + applied.stdout.decode("utf-8", errors="replace")[-4000:]
+                         + applied.stderr.decode("utf-8", errors="replace")[-4000:])
         self.assertEqual(prepare.digest(patched), review["files"]["setup.py"]["after"])
 
         tree = ast.parse(patched.read_text())
