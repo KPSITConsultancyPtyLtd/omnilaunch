@@ -123,6 +123,15 @@ jobs:
             -v "$PWD/distro/ci/check-container-engines.sh:/check-container-engines.sh:ro" \
             localhost/omnilaunch-os:latest /check-container-engines.sh \
             2>&1 | tee "$RUNNER_TEMP/security/container-engines.log"
+      - name: Publish failed container-engine diagnostics immediately
+        # Make the failure inspectable while the independent scan/boot checks continue.
+        if: ${{ !cancelled() && steps.engines.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: container-engine-diagnostics-${{ matrix.arch }}
+          path: ${{ runner.temp }}/security/container-engines.log
+          if-no-files-found: warn
+          retention-days: 30
       - name: Gate vendor security updates, scan language dependencies and produce SBOM
         id: security
         # Keep PR engine failures blocking while collecting independent scan/boot evidence.

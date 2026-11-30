@@ -236,7 +236,8 @@ class ShortcutTests(TmpCase):
         _write(menu, "Foo App.lnk", make_lnk("C:\\Program Files\\Foo App\\foo.exe"))
         _write(menu, "Gone.lnk", make_lnk("C:\\Program Files\\Gone\\gone.exe"))
         envs_meta = os.path.join(root, "omnilaunch.json")
-        open(envs_meta, "w").write('{"app": "/x/setup.exe", "last_used": 1}')
+        with open(envs_meta, "w") as f:
+            f.write('{"app": "/x/setup.exe", "last_used": 1}')
         code, out = quiet(cli.main, ["apps", "scan", "--no-desktop"])
         self.assertEqual(code, 0)
         self.assertIn("+ Foo App", out)
